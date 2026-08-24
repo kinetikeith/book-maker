@@ -12,7 +12,7 @@
 - [x] Remove spiral option from batch mode
 - [x] Any parameter that can be set in single mode export to csv. Export hardcover color into csv.
 - [ ] Figure out how to generate spirals in the maker itself.
-- [ ] Rounded corner.
+- [x] Rounded corner.
 
 # UX/UI Problems
 

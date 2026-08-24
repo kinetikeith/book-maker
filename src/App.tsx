@@ -14,6 +14,7 @@ import {
 import { HexColorPicker } from "react-colorful";
 import { detectBackCoverColor } from "./utils/backColor";
 import { applyDropShadowAndTrim } from "./utils/postProcess";
+import { detectColorModeWarning } from "./utils/imageLoader";
 import {
   Button,
   Field,
@@ -27,7 +28,7 @@ import {
 import FileSaver from "file-saver";
 import { parse as pathParse } from "path-browserify";
 import Psd from "@webtoon/psd";
-import { CheckIcon } from "@heroicons/react/16/solid";
+import { CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { EyeDropperIcon } from "@heroicons/react/20/solid";
 
 /* https://stackoverflow.com/questions/18650168/convert-blob-to-base64 */
@@ -74,6 +75,7 @@ const bookTypeLabels = new Map<BookType, string>([
   [BookType.Hardcover, "Hardcover"],
   [BookType.Saddlestitch, "Saddlestitch"],
   [BookType.SpiralBound, "Spiral bound (partial)"],
+  [BookType.BoardBook, "Board Book"],
 ]);
 
 const scalingModeLabels = new Map<ScalingMode, string>([
@@ -109,6 +111,24 @@ export default function App() {
   const [coverUrl, setCoverUrl] = useState(defaultCover);
   const [spineUrl, setSpineUrl] = useState(defaultSpine);
   const [unknownUrl, setUnknownUrl] = useState<string | null>(null);
+  const [unknownFile, setUnknownFile] = useState<File | null>(null);
+  // Same CMYK/16-bit color-mode check batch mode runs on every file, ported
+  // over so single mode warns too. Cleared as soon as a new file starts
+  // being checked, then set (or left null) once detectColorModeWarning
+  // resolves.
+  const [coverColorWarning, setCoverColorWarning] = useState<string | null>(
+    null,
+  );
+  const [spineColorWarning, setSpineColorWarning] = useState<string | null>(
+    null,
+  );
+  const checkColorWarning = useCallback(
+    (file: File, setWarning: (warning: string | null) => void) => {
+      setWarning(null);
+      detectColorModeWarning(file).then(setWarning);
+    },
+    [],
+  );
   const [backColor, setBackColor] = useState("#3db999");
   const [backColorTemp, setBackColorTemp] = useState("#3db999");
   // Whether `backColor` should still be kept in sync with an automatic
@@ -124,6 +144,10 @@ export default function App() {
   const [size, setSize] = useState<number>(1200);
   const [unit, setUnit] = useState<Units>(Units.Pixel);
   const [spineWidth, setSpineWidth] = useState<number>(0.25);
+  // Percent of cover height. Only rounds the fore-edge corners (the edge
+  // away from the spine) on board books, matching a real rounded-corner die
+  // cut, which never touches the spine hinge.
+  const [cornerRadiusPercent, setCornerRadiusPercent] = useState<number>(0);
 
   let sizeInUnits = size.toFixed(0);
   if (unit !== Units.Pixel)
@@ -151,7 +175,16 @@ export default function App() {
   const [isRendering, setIsRendering] = useState(true);
   useEffect(() => {
     setIsRendering(true);
-  }, [coverUrl, spineUrl, backColor, spineWidth, bookType, scalingMode, size]);
+  }, [
+    coverUrl,
+    spineUrl,
+    backColor,
+    spineWidth,
+    bookType,
+    scalingMode,
+    size,
+    cornerRadiusPercent,
+  ]);
   const handleRenderSettled = useCallback(() => {
     setIsRendering(false);
   }, []);
@@ -201,6 +234,7 @@ export default function App() {
         setCoverUrl(await psdToDataUrl(file));
       }
 
+      if (file) checkColorWarning(file, setCoverColorWarning);
       setFileName(pathParse(file.name).name);
 
       if (coverInputRef.current !== null) coverInputRef.current.value = "";
@@ -232,6 +266,7 @@ export default function App() {
         setSpineUrl(await psdToDataUrl(file));
       }
 
+      if (file) checkColorWarning(file, setSpineColorWarning);
       if (spineInputRef.current !== null) spineInputRef.current.value = "";
     },
     accept: {
@@ -341,19 +376,27 @@ export default function App() {
     const imageUrl = await blobToDataUrl(file);
     if (bookType === BookType.Saddlestitch) {
       setCoverUrl(imageUrl);
+      checkColorWarning(file, setCoverColorWarning);
     } else {
       setUnknownUrl(imageUrl);
+      setUnknownFile(file);
     }
   };
 
   const affirmCover = () => {
     if (unknownUrl !== null) setCoverUrl(unknownUrl);
+    if (unknownFile !== null)
+      checkColorWarning(unknownFile, setCoverColorWarning);
     setUnknownUrl(null);
+    setUnknownFile(null);
   };
 
   const affirmSpine = () => {
     if (unknownUrl !== null) setSpineUrl(unknownUrl);
+    if (unknownFile !== null)
+      checkColorWarning(unknownFile, setSpineColorWarning);
     setUnknownUrl(null);
+    setUnknownFile(null);
   };
 
   if (mode === "batch") {
@@ -373,6 +416,38 @@ export default function App() {
       >
         Batch Mode
       </Button>
+      {coverColorWarning || spineColorWarning ? (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4 space-y-2">
+          {coverColorWarning ? (
+            <div className="w-full shrink-0 bg-yellow-950 border border-yellow-700 rounded-xl p-4 text-yellow-100">
+              <div className="flex items-start justify-between gap-4">
+                <p className="text-sm">{coverColorWarning}</p>
+                <button
+                  onClick={() => setCoverColorWarning(null)}
+                  className="text-yellow-300 hover:text-white shrink-0"
+                  aria-label="Dismiss warning"
+                >
+                  <XMarkIcon className="size-5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {spineColorWarning ? (
+            <div className="w-full shrink-0 bg-yellow-950 border border-yellow-700 rounded-xl p-4 text-yellow-100">
+              <div className="flex items-start justify-between gap-4">
+                <p className="text-sm">{spineColorWarning}</p>
+                <button
+                  onClick={() => setSpineColorWarning(null)}
+                  className="text-yellow-300 hover:text-white shrink-0"
+                  aria-label="Dismiss warning"
+                >
+                  <XMarkIcon className="size-5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <section className="fixed right-4 top-4 flex flex-col items-stetch space-y-4 bg-gray-900 p-4 rounded-xl w-80">
         <div className="text-lg font-bold text-white">Single Mode</div>
         <Field>
@@ -433,7 +508,11 @@ export default function App() {
             <input {...getCoverInputProps()} ref={coverInputRef} />
           </label>
         </div>
-        {[BookType.PerfectBound, BookType.Hardcover].includes(bookType) ? (
+        {[
+          BookType.PerfectBound,
+          BookType.Hardcover,
+          BookType.BoardBook,
+        ].includes(bookType) ? (
           <div
             data-success={spineExists ? true : undefined}
             className="flex items-center justify-center h-full text-gray-500 data-[success]:text-green-400"
@@ -509,6 +588,28 @@ export default function App() {
               </Button>
             </div>
           </div>
+        ) : null}
+        {bookType === BookType.BoardBook ? (
+          <Field className="space-y-2">
+            <Label className="flex items-center justify-between text-sm font-medium text-white">
+              <span>Corner Radius</span>
+              <span className="text-gray-400 font-normal">
+                {cornerRadiusPercent.toFixed(1)}%
+              </span>
+            </Label>
+            <Input
+              type="range"
+              id="corner-radius-input"
+              min={0}
+              max={10}
+              step={0.5}
+              value={cornerRadiusPercent}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                setCornerRadiusPercent(parseFloat(event.target.value));
+              }}
+              className="w-full accent-blue-600"
+            />
+          </Field>
         ) : null}
         {bookType === BookType.SpiralBound ? (
           <Field className="space-y-4">
@@ -625,6 +726,7 @@ export default function App() {
           scalingMode={scalingMode}
           spineWidth={spineWidth}
           size={size}
+          cornerRadius={cornerRadiusPercent / 100}
           onSettled={handleRenderSettled}
         />
       </main>
