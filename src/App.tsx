@@ -14,7 +14,7 @@ import {
 import { HexColorPicker } from "react-colorful";
 import { detectBackCoverColor } from "./utils/backColor";
 import { applyDropShadowAndTrim } from "./utils/postProcess";
-import { detectColorModeWarning } from "./utils/imageLoader";
+import { decodePsdToBlob, detectColorModeWarning } from "./utils/imageLoader";
 import {
   Button,
   Field,
@@ -27,7 +27,6 @@ import {
 } from "@headlessui/react";
 import FileSaver from "file-saver";
 import { parse as pathParse } from "path-browserify";
-import Psd from "@webtoon/psd";
 import { CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { EyeDropperIcon } from "@heroicons/react/20/solid";
 
@@ -40,22 +39,12 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function psdToDataUrl(blob: Blob): Promise<string> {
-  const psdFile = Psd.parse(await blob.arrayBuffer());
-  const compositeBuffer = await psdFile.composite();
-  const imageData = new ImageData(
-    compositeBuffer,
-    psdFile.width,
-    psdFile.height,
-  );
-
-  const offscreen = new OffscreenCanvas(psdFile.width, psdFile.height);
-  const context = offscreen.getContext("2d");
-
-  context?.putImageData(imageData, 0, 0);
-  return await blobToDataUrl(
-    await offscreen.convertToBlob({ type: "image/png" }),
-  );
+// Decoding (parsing the PSD, flattening its actual layers, skipping any
+// adjustment layers) lives in imageLoader.ts's `decodePsdToBlob`, shared
+// with batch mode, so both places stay in sync -- see that function's
+// comment for why this doesn't just call `Psd.parse(...).composite()`.
+async function psdToDataUrl(file: File): Promise<string> {
+  return await blobToDataUrl(await decodePsdToBlob(file));
 }
 
 async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {

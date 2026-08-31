@@ -51,14 +51,142 @@ export class ImageLoadError extends Error {
   }
 }
 
-async function decodePsdToBlob(file: File): Promise<Blob> {
+/**
+ * One real pixel layer, decoded and ready to draw onto the flattened
+ * canvas, in back-to-front (bottom-to-top) order.
+ */
+interface RasterLayer {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  pixels: Uint8ClampedArray;
+}
+
+/**
+ * A layer with no raster bounds at all (width and/or height of 0) is how
+ * @webtoon/psd represents a Photoshop adjustment layer (Levels, Curves,
+ * Hue/Saturation, Black & White, and similar) -- those have no pixels of
+ * their own, just adjustment parameters this library doesn't know how to
+ * apply. Fill layers (solid color/gradient/pattern) and ordinary pixel/text
+ * layers always carry real raster bounds, so this only ever excludes
+ * layers that have nothing to draw anyway.
+ */
+function hasNoRasterBounds(layer: { width: number; height: number }): boolean {
+  return layer.width === 0 || layer.height === 0;
+}
+
+/**
+ * Collects a PSD's actual pixel layers, bottom-to-top, skipping layers
+ * hidden in the Layers panel and adjustment-style layers with no raster
+ * data of their own. `psdFile.layers` lists every layer in Photoshop's
+ * top-to-bottom panel order regardless of group nesting, so it's reversed
+ * here to draw bottom-to-top like a real flatten. Each layer's own
+ * `composite()` already bakes in the opacity of every ancestor group
+ * (it walks the parent chain), so no separate group handling is needed.
+ *
+ * Note: a layer hidden only because an ancestor *group* is hidden isn't
+ * detected here -- @webtoon/psd doesn't expose a group's own visibility,
+ * only a layer's. This is a rare case for the flat, single-group cover
+ * files this app deals with; if it ever matters, err toward showing too
+ * much rather than silently hiding content.
+ *
+ * Returns the names of any skipped adjustment-style layers alongside the
+ * layers themselves, so callers can warn that the adjustment's effect (if
+ * any) isn't reflected in the render.
+ */
+async function collectRasterLayers(
+  psdFile: Psd,
+): Promise<{ layers: RasterLayer[]; skippedAdjustmentLayers: string[] }> {
+  const layers: RasterLayer[] = [];
+  const skippedAdjustmentLayers: string[] = [];
+
+  for (const layer of [...psdFile.layers].reverse()) {
+    if (layer.isHidden) continue;
+    if (hasNoRasterBounds(layer)) {
+      skippedAdjustmentLayers.push(layer.name);
+      continue;
+    }
+    layers.push({
+      top: layer.top,
+      left: layer.left,
+      width: layer.width,
+      height: layer.height,
+      pixels: await layer.composite(),
+    });
+  }
+
+  return { layers, skippedAdjustmentLayers };
+}
+
+/**
+ * Alpha-composites `src` onto `dst` in place with standard "source over"
+ * blending (Photoshop's Normal blend mode) -- the only blend mode this app
+ * applies. A layer using a different blend mode is still drawn this way
+ * (better than omitting it), just without that blend math.
+ */
+function drawLayerOnto(
+  dst: Uint8ClampedArray,
+  canvasWidth: number,
+  canvasHeight: number,
+  layer: RasterLayer,
+): void {
+  const { pixels: src, width: srcWidth, height: srcHeight, top, left } = layer;
+  for (let y = 0; y < srcHeight; y++) {
+    const cy = y + top;
+    if (cy < 0 || cy >= canvasHeight) continue;
+    for (let x = 0; x < srcWidth; x++) {
+      const cx = x + left;
+      if (cx < 0 || cx >= canvasWidth) continue;
+      const srcIdx = (y * srcWidth + x) * 4;
+      const srcA = src[srcIdx + 3] / 255;
+      if (srcA <= 0) continue;
+      const dstIdx = (cy * canvasWidth + cx) * 4;
+      const dstA = dst[dstIdx + 3] / 255;
+      const outA = srcA + dstA * (1 - srcA);
+      if (outA <= 0) continue;
+      for (let c = 0; c < 3; c++) {
+        dst[dstIdx + c] =
+          (src[srcIdx + c] * srcA + dst[dstIdx + c] * dstA * (1 - srcA)) / outA;
+      }
+      dst[dstIdx + 3] = outA * 255;
+    }
+  }
+}
+
+/**
+ * Flattens a parsed PSD's actual layers into one full-canvas RGBA buffer.
+ *
+ * This deliberately does NOT use `psdFile.composite()` at the document
+ * level. That method doesn't recomposite the layers at all -- it decodes
+ * the single flattened "image data" section Photoshop embeds in every PSD
+ * for apps that don't understand layers. Photoshop is supposed to keep
+ * that section in sync with the current layers, but it can go stale, and
+ * this library has no way to notice when it has -- it just trusts whatever
+ * bytes are there. That's exactly what was happening with a real cover
+ * file: the embedded section had gone stale and decoded as fully
+ * desaturated, while the actual layers underneath were full color and
+ * completely intact. Flattening the real layers ourselves (skipping
+ * adjustment layers, which have no pixels to contribute anyway) sidesteps
+ * that failure mode entirely, at the cost of not applying any actual
+ * Levels/Curves/etc. adjustment -- see `collectRasterLayers`.
+ */
+async function compositePsdLayers(
+  psdFile: Psd,
+): Promise<{ pixels: Uint8ClampedArray; skippedAdjustmentLayers: string[] }> {
+  const pixels = new Uint8ClampedArray(psdFile.width * psdFile.height * 4);
+  const { layers, skippedAdjustmentLayers } =
+    await collectRasterLayers(psdFile);
+  for (const layer of layers) {
+    drawLayerOnto(pixels, psdFile.width, psdFile.height, layer);
+  }
+  return { pixels, skippedAdjustmentLayers };
+}
+
+export async function decodePsdToBlob(file: File): Promise<Blob> {
   const psdFile = Psd.parse(await file.arrayBuffer());
-  const compositeBuffer = await psdFile.composite();
-  const imageData = new ImageData(
-    compositeBuffer,
-    psdFile.width,
-    psdFile.height,
-  );
+  const { pixels } = await compositePsdLayers(psdFile);
+  const imageData = new ImageData(pixels, psdFile.width, psdFile.height);
 
   const offscreen = new OffscreenCanvas(psdFile.width, psdFile.height);
   const context = offscreen.getContext("2d");
@@ -205,6 +333,29 @@ async function detectPsdColorWarning(file: File): Promise<string | null> {
   // Kept as a fallback in case a future library version parses a 16-bit
   // file instead of throwing (unreachable today — see the catch above).
   if (psdFile.depth === Depth.Sixteen) issues.push("16-bit color");
-  if (issues.length === 0) return null;
-  return `"${file.name}" uses ${issues.join(" and ")}. This app expects 8-bit RGB, so it may render with incorrect colors — consider converting it in Photoshop first (Image > Mode).`;
+
+  const messages: string[] = [];
+  if (issues.length > 0) {
+    messages.push(
+      `"${file.name}" uses ${issues.join(" and ")}. This app expects 8-bit RGB, so it may render with incorrect colors — consider converting it in Photoshop first (Image > Mode).`,
+    );
+  }
+
+  // Layers with no raster bounds are adjustment layers (Levels, Curves,
+  // Hue/Saturation, etc. -- see `hasNoRasterBounds` in decodePsdToBlob's
+  // compositing code) that this app can't apply. Photoshop's default name
+  // for these ("Levels 1", "Curves 1", ...) is usually descriptive enough
+  // to include directly rather than trying to identify the adjustment
+  // type ourselves.
+  const adjustmentLayerNames = psdFile.layers
+    .filter((layer) => layer.width === 0 || layer.height === 0)
+    .map((layer) => layer.name);
+  if (adjustmentLayerNames.length > 0) {
+    const list = adjustmentLayerNames.map((name) => `"${name}"`).join(", ");
+    messages.push(
+      `"${file.name}" has an adjustment layer (${list}) that this app can't apply — it renders the layers underneath directly, so if that adjustment is meant to change the final look, it won't show up here. Flatten/merge it into the image in Photoshop first if you need its effect included.`,
+    );
+  }
+
+  return messages.length > 0 ? messages.join(" ") : null;
 }

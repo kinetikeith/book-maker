@@ -560,6 +560,90 @@ function SaddlestitchBook({ coverMap }: { coverMap: Texture }) {
   );
 }
 
+// Real-world spiral/coil binding is commonly wound at 4 loops per inch of
+// book height ("4:1" pitch) -- used below to size the coil to any book
+// instead of stretching a fixed-loop-count texture to fit.
+const SPIRAL_LOOPS_PER_INCH = 4;
+const SPIRAL_MIN_LOOPS = 6;
+const SPIRAL_MAX_LOOPS = 80;
+// Matches the 300ppi assumption BookDisplay's own "@ 300ppi" readout uses
+// to turn the uploaded cover's pixel dimensions into inches.
+const ASSUMED_COVER_PPI = 300;
+
+/**
+ * Number of individual coil loops for a book `coverPixelHeight` pixels
+ * tall, at the real-world 4-loops-per-inch pitch above, clamped to a sane
+ * range so pathological inputs (a near-zero or absurdly tall cover) can't
+ * produce zero or thousands of loops.
+ */
+function spiralLoopCount(coverPixelHeight: number): number {
+  const heightInches = coverPixelHeight / ASSUMED_COVER_PPI;
+  const raw = Math.round(heightInches * SPIRAL_LOOPS_PER_INCH);
+  return Math.max(SPIRAL_MIN_LOOPS, Math.min(SPIRAL_MAX_LOOPS, raw));
+}
+
+/**
+ * The spiral coil itself, as real geometry instead of the old flat plane +
+ * `spiralbound-spine-normal.png` normal-map illusion: `loopCount` individual
+ * rings (three.js torus primitives), evenly spaced down the spine so the
+ * coil actually adjusts to the book's height instead of a fixed-pattern
+ * texture being stretched or squished to fit.
+ *
+ * Each ring is rotated 90 degrees about the x-axis so its axis of symmetry
+ * runs along y (the spine's height) -- matching how a real spiral coil is
+ * wound around a rod parallel to the book's spine -- with its main radius
+ * set to `spineWidth / 2` so the ring's front/back extent lands exactly on
+ * the front and back cover planes (which sit at z = +-spineWidth / 2) and
+ * never protrudes past them ("flush with cover"). The half of each ring
+ * facing into the book is naturally hidden behind the flat spine backdrop
+ * plane; only the half bulging out to -x (toward the camera) is visible,
+ * which is what actually reads as a wire loop.
+ */
+function SpiralCoil({
+  spineX,
+  spineWidth,
+  loopCount,
+}: {
+  spineX: number;
+  spineWidth: number;
+  loopCount: number;
+}) {
+  const ringRadius = spineWidth / 2;
+  const spacing = 1 / loopCount;
+  // Wire (tube) radius: thick enough to read as a real wire, but capped so
+  // neighboring loops never visually merge and it never exceeds the ring's
+  // own radius.
+  const wireRadius = Math.min(
+    spineWidth * 0.18,
+    spacing * 0.35,
+    ringRadius * 0.6,
+  );
+  const loopYs = useMemo(() => {
+    const ys: number[] = [];
+    for (let i = 0; i < loopCount; i++) {
+      ys.push(-0.5 + (i + 0.5) * spacing);
+    }
+    return ys;
+  }, [loopCount, spacing]);
+
+  return (
+    <group>
+      {loopYs.map((y, i) => (
+        <mesh
+          key={i}
+          castShadow
+          receiveShadow
+          position={[spineX, y, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+        >
+          <torusGeometry args={[ringRadius, wireRadius, 10, 28]} />
+          <meshStandardMaterial color="#f2f1ea" roughness={0.35} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 function SpiralBoundBook({
   coverMap,
   spineWidth,
@@ -569,12 +653,12 @@ function SpiralBoundBook({
 }) {
   const pageMap = useLoader(TextureLoader, "page-effect.png");
   const spineMap = useLoader(TextureLoader, "page-effect-vertical.png");
-  const spineNormalMap = useLoader(
-    TextureLoader,
-    "spiralbound-spine-normal.png",
-  );
   const coverAspect = coverMap.image.width / coverMap.image.height;
   const spineAspect = spineMap.image.width / spineMap.image.height;
+  const loopCount = useMemo(
+    () => spiralLoopCount(coverMap.image.height),
+    [coverMap.image.height],
+  );
   return (
     <group>
       <mesh castShadow receiveShadow position={[0, 0, spineWidth / 2]}>
@@ -593,14 +677,13 @@ function SpiralBoundBook({
         position={[-coverAspect / 2, 0, 0]}
       >
         <planeGeometry args={[spineWidth, 1]} />
-        <meshStandardMaterial
-          map={spineMap}
-          normalMap={spineNormalMap}
-          side={2}
-          shadowSide={2}
-          normalScale={0.35}
-        />
+        <meshStandardMaterial map={spineMap} side={2} shadowSide={2} />
       </mesh>
+      <SpiralCoil
+        spineX={-coverAspect / 2}
+        spineWidth={spineWidth}
+        loopCount={loopCount}
+      />
       <mesh
         castShadow
         receiveShadow
