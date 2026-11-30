@@ -77,8 +77,8 @@ export const defaultSettings: PathTracerSettings = {
   // colours, as the WebGL renderer does.
   exposure: 0.85,
   acesToneMapping: false,
-  innerShadowRadius: 0.012,
-  innerShadowOpacity: 0.3,
+  innerShadowRadius: 0.006,
+  innerShadowOpacity: 0.15,
   contrast: 0.1,
 };
 
