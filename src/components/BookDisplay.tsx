@@ -160,6 +160,7 @@ function RaytracedView({
           return;
         }
         result.onProgress = (samples, max) => setProgress({ samples, max });
+        result.onError = () => onFallback?.();
         setTracer(result);
       })
       .catch((error) => {

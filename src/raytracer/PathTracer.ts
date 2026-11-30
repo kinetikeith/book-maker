@@ -60,6 +60,8 @@ export function isWebGPUAvailable(): boolean {
   return typeof navigator !== "undefined" && "gpu" in navigator;
 }
 
+const contextOwners = new WeakMap<GPUCanvasContext, PathTracer>();
+
 let devicePromise: Promise<GPUDevice> | null = null;
 
 /** One device shared by all tracers; recreated if it is ever lost. */
@@ -140,6 +142,8 @@ export class PathTracer {
 
   /** Called whenever the sample count changes (for progress display). */
   onProgress: ((samples: number, maxSamples: number) => void) | null = null;
+  /** Called if rendering fails; the tracer stops itself first. */
+  onError: ((error: unknown) => void) | null = null;
 
   static async create(canvas: HTMLCanvasElement): Promise<PathTracer> {
     const device = await getDevice();
@@ -153,11 +157,7 @@ export class PathTracer {
     if (!context) throw new Error("Could not create a WebGPU canvas context");
     this.context = context;
     this.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
-    this.context.configure({
-      device,
-      format: this.canvasFormat,
-      alphaMode: "premultiplied",
-    });
+    this.configureContext();
 
     const traceModule = device.createShaderModule({ code: traceShader });
     this.tracePipeline = device.createComputePipeline({
@@ -271,12 +271,51 @@ export class PathTracer {
     this.rafHandle = requestAnimationFrame(this.tick);
   }
 
+  /**
+   * (Re)claims the canvas. A canvas has a single WebGPU context, so if a
+   * second tracer is created on the same canvas (React StrictMode mounts
+   * effects twice), the most recent one owns it and the other must not
+   * unconfigure it when disposed.
+   */
+  private configureContext() {
+    this.context.configure({
+      device: this.device,
+      format: this.canvasFormat,
+      alphaMode: "premultiplied",
+    });
+    contextOwners.set(this.context, this);
+  }
+
+  private currentCanvasView(): GPUTextureView {
+    try {
+      return this.context.getCurrentTexture().createView();
+    } catch {
+      // The context was unconfigured (or never configured); reclaim it once.
+      this.configureContext();
+      return this.context.getCurrentTexture().createView();
+    }
+  }
+
   private tick = async () => {
     if (this.disposed) return;
     if (!this.ready() || this.samples >= this.settings.maxSamples) {
       this.running = false;
       return;
     }
+    try {
+      await this.step();
+    } catch (error) {
+      this.running = false;
+      if (this.disposed) return;
+      console.error("Path tracer stopped:", error);
+      this.onError?.(error);
+      return;
+    }
+    if (this.disposed) return;
+    this.rafHandle = requestAnimationFrame(this.tick);
+  };
+
+  private async step() {
     const start = performance.now();
     const rows = this.renderBand();
     // Don't queue more GPU work than the GPU can finish, and adapt the
@@ -296,9 +335,7 @@ export class PathTracer {
         this.samplesPerDispatch = Math.max(1, this.samplesPerDispatch >> 1);
       else this.rowsPerDispatch = Math.max(8, Math.floor(rows / 2));
     }
-    if (this.disposed) return;
-    this.rafHandle = requestAnimationFrame(this.tick);
-  };
+  }
 
   private ready(): boolean {
     return (
@@ -470,7 +507,7 @@ export class PathTracer {
     pass.end();
     this.encodeDisplay(
       encoder,
-      this.context.getCurrentTexture().createView(),
+      this.currentCanvasView(),
       this.displayPipeline,
       this.displayBindGroup!,
     );
@@ -639,6 +676,9 @@ export class PathTracer {
     this.traceUniforms.destroy();
     this.displayUniforms.destroy();
     this.placeholderTexture.destroy();
-    this.context.unconfigure();
+    if (contextOwners.get(this.context) === this) {
+      contextOwners.delete(this.context);
+      this.context.unconfigure();
+    }
   }
 }
