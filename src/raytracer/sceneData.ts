@@ -1,6 +1,8 @@
 import {
   BufferAttribute,
   Material,
+  Matrix3,
+  Matrix4,
   Mesh,
   MeshStandardMaterial,
   Object3D,
@@ -43,12 +45,21 @@ const MAX_LEAF_SIZE = 4;
 const SAH_BINS = 12;
 
 /**
- * Flattens every visible mesh under `root` into world-space triangles, builds
+ * Flattens every visible mesh under `root` into triangles in `root`'s
+ * parent space (any transform above `root` is ignored, so it doesn't matter
+ * whether another renderer currently has it attached to a scaled group), builds
  * a binned-SAH BVH over them and packs everything into GPU-ready buffers.
  * Meshes using ShadowMaterial (shadow-only helpers) are skipped.
  */
 export function buildSceneData(root: Object3D, maxTextures: number): SceneData {
   root.updateWorldMatrix(true, true);
+  // Undo whatever `root` is currently attached to, e.g. the WebGL renderer's
+  // zoom-scaled group, which R3F only detaches asynchronously on unmount.
+  const parentInverse = root.parent
+    ? root.parent.matrixWorld.clone().invert()
+    : new Matrix4();
+  const world = new Matrix4();
+  const normalMatrix = new Matrix3();
 
   const materialIndex = new Map<Material, number>();
   const materialList: MeshStandardMaterial[] = [];
@@ -117,8 +128,8 @@ export function buildSceneData(root: Object3D, maxTextures: number): SceneData {
     const normal = geometry.getAttribute("normal") as BufferAttribute | null;
     const uvAttr = geometry.getAttribute("uv") as BufferAttribute | null;
     const index = geometry.getIndex();
-    const world = object.matrixWorld;
-    const normalMatrix = object.normalMatrix.getNormalMatrix(world);
+    world.multiplyMatrices(parentInverse, object.matrixWorld);
+    normalMatrix.getNormalMatrix(world);
     const count = index ? index.count : position.count;
 
     for (let i = 0; i < count; i += 3) {
