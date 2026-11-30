@@ -1,0 +1,644 @@
+import { Object3D, Texture, Vector3 } from "three";
+import { buildSceneData, SceneData } from "./sceneData.ts";
+import { displayShader, MAX_TEXTURES, traceShader } from "./shaders.ts";
+
+export interface PathTracerCamera {
+  /** Camera position; only its direction to `target` matters (orthographic). */
+  position: Vector3;
+  target: Vector3;
+  /** Half of the visible width/height in scene units. */
+  halfWidth: number;
+  halfHeight: number;
+}
+
+export interface PathTracerSettings {
+  /** Point light (candela, like three.js PointLight with decay 2). */
+  keyLightPosition: Vector3;
+  keyLightIntensity: number;
+  keyLightRadius: number;
+  /** Light used only to compute the soft shadow on the transparent ground. */
+  shadowLightPosition: Vector3;
+  shadowLightRadius: number;
+  /** Uniform sky radiance (linear RGB). */
+  environment: [number, number, number];
+  groundHeight: number;
+  groundAlbedo: number;
+  /** 0 = ground shadow purely from ambient occlusion, 1 = purely from the shadow light. */
+  groundShadowLightWeight: number;
+  groundAoDistance: number;
+  groundShadowOpacity: number;
+  maxBounces: number;
+  maxSamples: number;
+  exposure: number;
+  /** ACES filmic tone mapping instead of a plain clamp. */
+  acesToneMapping: boolean;
+  contrast: number;
+}
+
+export const defaultSettings: PathTracerSettings = {
+  keyLightPosition: new Vector3(-9, 25, 10),
+  keyLightIntensity: 7300,
+  keyLightRadius: 1.5,
+  shadowLightPosition: new Vector3(5, 25, 5),
+  shadowLightRadius: 10,
+  environment: [0.12, 0.12, 0.12],
+  groundHeight: -0.5,
+  groundAlbedo: 0.1,
+  groundShadowLightWeight: 0.6,
+  groundAoDistance: 0.35,
+  groundShadowOpacity: 0.85,
+  maxBounces: 4,
+  maxSamples: 512,
+  // Calibrated so a cover facing the camera reproduces its artwork's
+  // colours, as the WebGL renderer does.
+  exposure: 0.85,
+  acesToneMapping: false,
+  contrast: 0.1,
+};
+
+export function isWebGPUAvailable(): boolean {
+  return typeof navigator !== "undefined" && "gpu" in navigator;
+}
+
+let devicePromise: Promise<GPUDevice> | null = null;
+
+/** One device shared by all tracers; recreated if it is ever lost. */
+function getDevice(): Promise<GPUDevice> {
+  devicePromise ??= (async () => {
+    if (!isWebGPUAvailable()) throw new Error("WebGPU is not available");
+    const adapter = await navigator.gpu.requestAdapter({
+      powerPreference: "high-performance",
+    });
+    if (!adapter) throw new Error("No WebGPU adapter found");
+    const device = await adapter.requestDevice({
+      requiredLimits: {
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+        maxBufferSize: adapter.limits.maxBufferSize,
+        maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+      },
+    });
+    device.lost.then((info) => {
+      console.error("WebGPU device lost:", info.message);
+      devicePromise = null;
+    });
+    device.onuncapturederror = (event) =>
+      console.error("WebGPU error:", event.error.message);
+    return device;
+  })();
+  devicePromise.catch(() => (devicePromise = null));
+  return devicePromise;
+}
+
+/** GPU time we aim for per dispatch: long enough to be efficient, short enough to stay responsive. */
+const TARGET_DISPATCH_MS = 30;
+const MAX_SAMPLES_PER_DISPATCH = 16;
+
+/**
+ * Progressive WebGPU path tracer for small three.js scenes.
+ *
+ * Usage: `const tracer = await PathTracer.create(canvas)`, then
+ * `tracer.setScene(...)` / `tracer.setCamera(...)` / `tracer.setSize(...)`;
+ * rendering runs continuously until `settings.maxSamples` is reached.
+ */
+export class PathTracer {
+  readonly device: GPUDevice;
+  readonly canvas: HTMLCanvasElement;
+  private readonly context: GPUCanvasContext;
+  private readonly canvasFormat: GPUTextureFormat;
+
+  private readonly tracePipeline: GPUComputePipeline;
+  private readonly displayPipeline: GPURenderPipeline;
+  private readonly readbackPipeline: GPURenderPipeline;
+  private readonly sampler: GPUSampler;
+  private readonly placeholderTexture: GPUTexture;
+  private readonly traceUniforms: GPUBuffer;
+  private readonly displayUniforms: GPUBuffer;
+
+  private sceneBuffers: GPUBuffer[] = [];
+  private sceneTextures: GPUTexture[] = [];
+  private sceneBindGroup: GPUBindGroup | null = null;
+  private textureBindGroup: GPUBindGroup | null = null;
+  private accumBuffer: GPUBuffer | null = null;
+  private displayBindGroup: GPUBindGroup | null = null;
+  private triangleCount = 0;
+
+  private width = 1;
+  private height = 1;
+  private camera: PathTracerCamera | null = null;
+  settings: PathTracerSettings = { ...defaultSettings };
+
+  private frame = 0;
+  private samplesPerDispatch = 1;
+  private rowsPerDispatch = 32;
+  /** Next row to trace in the current pass, and that pass's samples per pixel. */
+  private passRow = 0;
+  private passSpp = 1;
+  private samples = 0;
+  private running = false;
+  private disposed = false;
+  private rafHandle = 0;
+
+  /** Called whenever the sample count changes (for progress display). */
+  onProgress: ((samples: number, maxSamples: number) => void) | null = null;
+
+  static async create(canvas: HTMLCanvasElement): Promise<PathTracer> {
+    const device = await getDevice();
+    return new PathTracer(device, canvas);
+  }
+
+  private constructor(device: GPUDevice, canvas: HTMLCanvasElement) {
+    this.device = device;
+    this.canvas = canvas;
+    const context = canvas.getContext("webgpu");
+    if (!context) throw new Error("Could not create a WebGPU canvas context");
+    this.context = context;
+    this.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+    this.context.configure({
+      device,
+      format: this.canvasFormat,
+      alphaMode: "premultiplied",
+    });
+
+    const traceModule = device.createShaderModule({ code: traceShader });
+    this.tracePipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: traceModule, entryPoint: "main" },
+    });
+
+    const displayModule = device.createShaderModule({ code: displayShader });
+    const makeDisplayPipeline = (
+      format: GPUTextureFormat,
+      premultiplied: boolean,
+    ) =>
+      device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: displayModule, entryPoint: "vs" },
+        fragment: {
+          module: displayModule,
+          entryPoint: "fs",
+          targets: [{ format }],
+          constants: { PREMULTIPLIED: premultiplied ? 1 : 0 },
+        },
+        primitive: { topology: "triangle-list" },
+      });
+    this.displayPipeline = makeDisplayPipeline(this.canvasFormat, true);
+    this.readbackPipeline = makeDisplayPipeline("rgba8unorm", false);
+
+    this.sampler = device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+
+    this.placeholderTexture = device.createTexture({
+      size: [1, 1],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: this.placeholderTexture },
+      new Uint8Array([255, 255, 255, 255]),
+      { bytesPerRow: 4 },
+      [1, 1],
+    );
+
+    this.traceUniforms = device.createBuffer({
+      size: 192,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.displayUniforms = device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  get sampleCount(): number {
+    return this.samples;
+  }
+
+  /** Replaces the scene. `root` is flattened to triangles immediately. */
+  setScene(root: Object3D) {
+    const data = buildSceneData(root, MAX_TEXTURES);
+    this.uploadScene(data);
+    this.reset();
+  }
+
+  setCamera(camera: PathTracerCamera) {
+    this.camera = camera;
+    this.reset();
+  }
+
+  setSize(width: number, height: number) {
+    width = Math.max(1, Math.round(width));
+    height = Math.max(1, Math.round(height));
+    if (width === this.width && height === this.height && this.accumBuffer)
+      return;
+    this.width = width;
+    this.samplesPerDispatch = 1;
+    this.rowsPerDispatch = 32;
+    this.height = height;
+    this.canvas.width = width;
+    this.canvas.height = height;
+
+    this.accumBuffer?.destroy();
+    this.accumBuffer = this.device.createBuffer({
+      size: width * height * 16,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    this.sceneBindGroup = null;
+    this.displayBindGroup = null;
+    this.reset();
+  }
+
+  updateSettings(settings: Partial<PathTracerSettings>) {
+    this.settings = { ...this.settings, ...settings };
+    this.reset();
+  }
+
+  /** Restarts accumulation (call after any change). */
+  reset() {
+    this.frame = 0;
+    this.samples = 0;
+    this.passRow = 0;
+    this.onProgress?.(0, this.settings.maxSamples);
+    this.start();
+  }
+
+  private start() {
+    if (this.running || this.disposed) return;
+    this.running = true;
+    this.rafHandle = requestAnimationFrame(this.tick);
+  }
+
+  private tick = async () => {
+    if (this.disposed) return;
+    if (!this.ready() || this.samples >= this.settings.maxSamples) {
+      this.running = false;
+      return;
+    }
+    const start = performance.now();
+    const rows = this.renderBand();
+    // Don't queue more GPU work than the GPU can finish, and adapt the
+    // amount of work per dispatch to how fast this GPU actually is.
+    await this.device.queue.onSubmittedWorkDone();
+    const elapsed = performance.now() - start;
+    if (elapsed < TARGET_DISPATCH_MS / 2) {
+      if (this.rowsPerDispatch < this.height)
+        this.rowsPerDispatch = Math.min(this.height, this.rowsPerDispatch * 2);
+      else if (this.passRow === 0)
+        this.samplesPerDispatch = Math.min(
+          MAX_SAMPLES_PER_DISPATCH,
+          this.samplesPerDispatch * 2,
+        );
+    } else if (elapsed > TARGET_DISPATCH_MS * 2) {
+      if (this.samplesPerDispatch > 1)
+        this.samplesPerDispatch = Math.max(1, this.samplesPerDispatch >> 1);
+      else this.rowsPerDispatch = Math.max(8, Math.floor(rows / 2));
+    }
+    if (this.disposed) return;
+    this.rafHandle = requestAnimationFrame(this.tick);
+  };
+
+  private ready(): boolean {
+    return (
+      this.camera !== null &&
+      this.accumBuffer !== null &&
+      this.sceneBuffers.length > 0
+    );
+  }
+
+  private ensureBindGroups() {
+    if (!this.sceneBindGroup) {
+      const [tris, nodes, materials] = this.sceneBuffers;
+      this.sceneBindGroup = this.device.createBindGroup({
+        layout: this.tracePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.traceUniforms } },
+          { binding: 1, resource: { buffer: tris } },
+          { binding: 2, resource: { buffer: nodes } },
+          { binding: 3, resource: { buffer: materials } },
+          { binding: 4, resource: { buffer: this.accumBuffer! } },
+        ],
+      });
+    }
+    if (!this.displayBindGroup) {
+      this.displayBindGroup = this.makeDisplayBindGroup(this.displayPipeline);
+    }
+  }
+
+  private makeDisplayBindGroup(pipeline: GPURenderPipeline): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.displayUniforms } },
+        { binding: 1, resource: { buffer: this.accumBuffer! } },
+      ],
+    });
+  }
+
+  private writeTraceUniforms(spp: number, rowStart: number, rowEnd: number) {
+    const camera = this.camera!;
+    const s = this.settings;
+    const forward = camera.target.clone().sub(camera.position).normalize();
+    const right = forward
+      .clone()
+      .cross(new Vector3(0, 1, 0))
+      .normalize();
+    const up = right.clone().cross(forward).normalize();
+    // Start rays well outside the scene; orthographic so only direction matters.
+    const origin = camera.target.clone().addScaledVector(forward, -50);
+
+    const radiance =
+      s.keyLightIntensity / (Math.PI * s.keyLightRadius * s.keyLightRadius);
+
+    const buffer = new ArrayBuffer(192);
+    const f32 = new Float32Array(buffer);
+    const u32 = new Uint32Array(buffer);
+    f32.set([origin.x, origin.y, origin.z, 0], 0);
+    f32.set(
+      [
+        right.x * camera.halfWidth,
+        right.y * camera.halfWidth,
+        right.z * camera.halfWidth,
+        0,
+      ],
+      4,
+    );
+    f32.set(
+      [
+        up.x * camera.halfHeight,
+        up.y * camera.halfHeight,
+        up.z * camera.halfHeight,
+        0,
+      ],
+      8,
+    );
+    f32.set([forward.x, forward.y, forward.z, 0], 12);
+    f32.set(
+      [
+        s.keyLightPosition.x,
+        s.keyLightPosition.y,
+        s.keyLightPosition.z,
+        s.keyLightRadius,
+      ],
+      16,
+    );
+    f32.set([radiance, radiance, radiance, 0], 20);
+    f32.set(
+      [
+        s.shadowLightPosition.x,
+        s.shadowLightPosition.y,
+        s.shadowLightPosition.z,
+        s.shadowLightRadius,
+      ],
+      24,
+    );
+    f32.set([...s.environment, s.groundHeight], 28);
+    f32.set(
+      [
+        s.groundAlbedo,
+        s.groundShadowLightWeight,
+        s.groundAoDistance,
+        s.groundShadowOpacity,
+      ],
+      32,
+    );
+    u32[36] = this.width;
+    u32[37] = this.height;
+    u32[38] = this.frame;
+    u32[39] = spp;
+    u32[40] = s.maxBounces;
+    u32[41] = this.triangleCount;
+    u32[42] = rowStart;
+    u32[43] = rowEnd;
+    u32[44] = this.samples === 0 ? 1 : 0;
+    this.device.queue.writeBuffer(this.traceUniforms, 0, buffer);
+  }
+
+  private writeDisplayUniforms() {
+    const buffer = new ArrayBuffer(32);
+    const u32 = new Uint32Array(buffer);
+    const f32 = new Float32Array(buffer);
+    u32[0] = this.width;
+    u32[1] = this.height;
+    u32[2] = this.samples;
+    u32[3] = this.passRow;
+    f32[4] = this.settings.exposure;
+    f32[5] = this.settings.contrast;
+    u32[6] = this.passSpp;
+    u32[7] = this.settings.acesToneMapping ? 1 : 0;
+    this.device.queue.writeBuffer(this.displayUniforms, 0, buffer);
+  }
+
+  /**
+   * Traces one band of rows. A full pass over the image adds `passSpp`
+   * samples to every pixel; splitting passes into bands keeps each dispatch
+   * short so slow GPUs don't hit the driver watchdog on large images.
+   */
+  private renderBand() {
+    if (this.passRow === 0)
+      this.passSpp =
+        this.rowsPerDispatch >= this.height
+          ? Math.min(
+              this.samplesPerDispatch,
+              this.settings.maxSamples - this.samples,
+            )
+          : 1;
+    const rowStart = this.passRow;
+    const rowEnd = Math.min(this.height, rowStart + this.rowsPerDispatch);
+
+    this.ensureBindGroups();
+    this.writeTraceUniforms(this.passSpp, rowStart, rowEnd);
+    this.frame++;
+    this.passRow = rowEnd;
+    if (this.passRow >= this.height) {
+      this.samples += this.passSpp;
+      this.passRow = 0;
+    }
+    this.writeDisplayUniforms();
+
+    const encoder = this.device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.tracePipeline);
+    pass.setBindGroup(0, this.sceneBindGroup!);
+    pass.setBindGroup(1, this.textureBindGroup!);
+    pass.dispatchWorkgroups(
+      Math.ceil(this.width / 8),
+      Math.ceil((rowEnd - rowStart) / 8),
+    );
+    pass.end();
+    this.encodeDisplay(
+      encoder,
+      this.context.getCurrentTexture().createView(),
+      this.displayPipeline,
+      this.displayBindGroup!,
+    );
+    this.device.queue.submit([encoder.finish()]);
+    this.onProgress?.(this.samples, this.settings.maxSamples);
+    return rowEnd - rowStart;
+  }
+
+  private encodeDisplay(
+    encoder: GPUCommandEncoder,
+    view: GPUTextureView,
+    pipeline: GPURenderPipeline,
+    bindGroup: GPUBindGroup,
+  ) {
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view,
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        },
+      ],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+
+  /**
+   * Reads the current (tone-mapped) image back as a 2D canvas with straight
+   * alpha, suitable for PNG export and colour picking.
+   */
+  async toCanvas(): Promise<HTMLCanvasElement> {
+    const out = document.createElement("canvas");
+    out.width = this.width;
+    out.height = this.height;
+    if (!this.ready()) return out;
+
+    this.ensureBindGroups();
+    this.writeDisplayUniforms();
+    const texture = this.device.createTexture({
+      size: [this.width, this.height],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const bytesPerRow = Math.ceil((this.width * 4) / 256) * 256;
+    const buffer = this.device.createBuffer({
+      size: bytesPerRow * this.height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = this.device.createCommandEncoder();
+    this.encodeDisplay(
+      encoder,
+      texture.createView(),
+      this.readbackPipeline,
+      this.makeDisplayBindGroup(this.readbackPipeline),
+    );
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [
+      this.width,
+      this.height,
+    ]);
+    this.device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+
+    const src = new Uint8Array(buffer.getMappedRange());
+    const pixels = new Uint8ClampedArray(this.width * this.height * 4);
+    for (let y = 0; y < this.height; y++) {
+      pixels.set(
+        src.subarray(y * bytesPerRow, y * bytesPerRow + this.width * 4),
+        y * this.width * 4,
+      );
+    }
+    buffer.unmap();
+    buffer.destroy();
+    texture.destroy();
+
+    out
+      .getContext("2d")!
+      .putImageData(new ImageData(pixels, this.width, this.height), 0, 0);
+    return out;
+  }
+
+  private uploadScene(data: SceneData) {
+    for (const buffer of this.sceneBuffers) buffer.destroy();
+    for (const texture of this.sceneTextures) texture.destroy();
+
+    const makeBuffer = (source: ArrayBuffer | Float32Array) => {
+      const bytes =
+        source instanceof Float32Array ? source.byteLength : source.byteLength;
+      const buffer = this.device.createBuffer({
+        size: Math.max(16, Math.ceil(bytes / 16) * 16),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(buffer, 0, source);
+      return buffer;
+    };
+    this.sceneBuffers = [
+      makeBuffer(data.triangles),
+      makeBuffer(data.nodes),
+      makeBuffer(data.materials),
+    ];
+    this.triangleCount = data.triangleCount;
+    this.sceneTextures = data.textures.map(({ texture, srgb }) =>
+      this.uploadTexture(texture, srgb),
+    );
+
+    const views: GPUTextureView[] = [];
+    for (let i = 0; i < MAX_TEXTURES; i++)
+      views.push(
+        (this.sceneTextures[i] ?? this.placeholderTexture).createView(),
+      );
+    this.textureBindGroup = this.device.createBindGroup({
+      layout: this.tracePipeline.getBindGroupLayout(1),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        ...views.map((view, i) => ({ binding: i + 1, resource: view })),
+      ],
+    });
+    this.sceneBindGroup = null;
+  }
+
+  private uploadTexture(texture: Texture, srgb: boolean): GPUTexture {
+    let source = texture.image as
+      | HTMLImageElement
+      | HTMLCanvasElement
+      | ImageBitmap
+      | OffscreenCanvas;
+    let width = (source as { width: number }).width;
+    let height = (source as { height: number }).height;
+
+    // Downscale images that exceed the device's texture size limit.
+    const maxSize = this.device.limits.maxTextureDimension2D;
+    if (width > maxSize || height > maxSize) {
+      const scale = maxSize / Math.max(width, height);
+      width = Math.max(1, Math.floor(width * scale));
+      height = Math.max(1, Math.floor(height * scale));
+      const canvas = new OffscreenCanvas(width, height);
+      canvas.getContext("2d")!.drawImage(source, 0, 0, width, height);
+      source = canvas;
+    }
+
+    const gpuTexture = this.device.createTexture({
+      size: [width, height],
+      format: srgb ? "rgba8unorm-srgb" : "rgba8unorm",
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source, flipY: texture.flipY },
+      { texture: gpuTexture },
+      [width, height],
+    );
+    return gpuTexture;
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafHandle);
+    for (const buffer of this.sceneBuffers) buffer.destroy();
+    for (const texture of this.sceneTextures) texture.destroy();
+    this.accumBuffer?.destroy();
+    this.traceUniforms.destroy();
+    this.displayUniforms.destroy();
+    this.placeholderTexture.destroy();
+    this.context.unconfigure();
+  }
+}

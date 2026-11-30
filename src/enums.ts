@@ -9,3 +9,8 @@ export enum ScalingMode {
   FixedWidth,
   FixedHeight,
 }
+
+export enum RendererType {
+  Raytraced,
+  Rasterized,
+}

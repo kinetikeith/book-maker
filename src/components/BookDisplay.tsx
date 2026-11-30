@@ -1,235 +1,301 @@
-import { Canvas, useLoader } from "@react-three/fiber";
-import { BufferGeometry, TextureLoader } from "three";
+import { Canvas } from "@react-three/fiber";
 import {
-  AccumulativeShadows,
-  RandomizedLight,
-  useGLTF,
-} from "@react-three/drei";
+  BufferGeometry,
+  Group,
+  Mesh,
+  SRGBColorSpace,
+  Texture,
+  TextureLoader,
+  Vector3,
+} from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { AccumulativeShadows, RandomizedLight } from "@react-three/drei";
 import {
   EffectComposer,
   N8AO,
   FXAA,
   BrightnessContrast,
 } from "@react-three/postprocessing";
-import { Texture } from "three";
-import { useEffect, useMemo } from "react";
-import { BookType, ScalingMode } from "../enums.ts";
+import {
+  Ref,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { BookType, RendererType, ScalingMode } from "../enums.ts";
+import {
+  aspectOf,
+  BookAssets,
+  buildBookScene,
+  disposeBookScene,
+} from "../scene/buildBookScene.ts";
+import { isWebGPUAvailable, PathTracer } from "../raytracer/PathTracer.ts";
 
-function HardcoverBook({
-  coverMap,
-  spineMap,
-  backColor,
-}: {
-  coverMap: Texture;
-  spineMap: Texture;
-  backColor: string;
-}) {
-  const pageMap = useLoader(TextureLoader, "page-effect.png");
-  const coverNormalMap = useLoader(TextureLoader, "hardcover-cover-normal.png");
-  const spineNormalMap = useLoader(TextureLoader, "hardcover-spine-normal.png");
-  const coverAspect = coverMap.image.width / coverMap.image.height;
-  const spineAspect = spineMap.image.width / spineMap.image.height;
+export interface BookDisplayHandle {
+  /** The rendered image as a 2D canvas (straight alpha), for export or colour picking. */
+  getImage(): Promise<HTMLCanvasElement>;
+  /** The element the rendered image fills. */
+  element(): HTMLElement | null;
+}
+
+const textureLoader = new TextureLoader();
+
+function loadTexture(url: string, srgb: boolean): Promise<Texture> {
+  return textureLoader.loadAsync(url).then((texture) => {
+    if (srgb) texture.colorSpace = SRGBColorSpace;
+    return texture;
+  });
+}
+
+let assetsPromise: Promise<BookAssets> | null = null;
+
+function loadBookAssets(): Promise<BookAssets> {
+  assetsPromise ??= (async () => {
+    const [
+      pageMap,
+      pageVerticalMap,
+      hardcoverCoverNormal,
+      hardcoverSpineNormal,
+      perfectboundCoverNormal,
+      perfectboundSpineNormal,
+      spiralboundSpineNormal,
+      gltf,
+    ] = await Promise.all([
+      loadTexture("page-effect.png", true),
+      loadTexture("page-effect-vertical.png", true),
+      loadTexture("hardcover-cover-normal.png", false),
+      loadTexture("hardcover-spine-normal.png", false),
+      loadTexture("perfectbound-cover-normal.png", false),
+      loadTexture("perfectbound-spine-normal.png", false),
+      loadTexture("spiralbound-spine-normal.png", false),
+      new GLTFLoader().loadAsync("saddlestitch.glb"),
+    ]);
+    const geometryOf = (name: string): BufferGeometry =>
+      (gltf.scene.getObjectByName(name) as Mesh).geometry;
+    return {
+      pageMap,
+      pageVerticalMap,
+      hardcoverCoverNormal,
+      hardcoverSpineNormal,
+      perfectboundCoverNormal,
+      perfectboundSpineNormal,
+      spiralboundSpineNormal,
+      saddlestitchCover: geometryOf("Cover"),
+      saddlestitchPages: geometryOf("Pages"),
+    };
+  })();
+  return assetsPromise;
+}
+
+function useBookAssets(): BookAssets | null {
+  const [assets, setAssets] = useState<BookAssets | null>(null);
+  useEffect(() => {
+    let active = true;
+    loadBookAssets().then((loaded) => active && setAssets(loaded));
+    return () => {
+      active = false;
+    };
+  }, []);
+  return assets;
+}
+
+function useTexture(url: string): Texture | null {
+  const [texture, setTexture] = useState<Texture | null>(null);
+  useEffect(() => {
+    let active = true;
+    let loaded: Texture | null = null;
+    loadTexture(url, true).then((result) => {
+      loaded = result;
+      if (active) setTexture(result);
+      else result.dispose();
+    });
+    return () => {
+      active = false;
+      loaded?.dispose();
+    };
+  }, [url]);
+  return texture;
+}
+
+/** Camera placement shared by both renderers (orthographic, looking at the origin). */
+const CAMERA_POSITION = new Vector3(-4, 1.5, 10);
+const CAMERA_ZOOM = 400;
+
+interface ViewProps {
+  scene: Group;
+  imageWidth: number;
+  imageHeight: number;
+  viewWidth: number;
+  viewHeight: number;
+  dpr: number;
+  zoom: number;
+  handleRef: Ref<BookDisplayHandle>;
+  onFallback?: () => void;
+}
+
+function RaytracedView({
+  scene,
+  imageWidth,
+  imageHeight,
+  viewWidth,
+  viewHeight,
+  zoom,
+  handleRef,
+  onFallback,
+}: ViewProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [tracer, setTracer] = useState<PathTracer | null>(null);
+  const [progress, setProgress] = useState({ samples: 0, max: 1 });
+
+  useEffect(() => {
+    let active = true;
+    let created: PathTracer | null = null;
+    PathTracer.create(canvasRef.current!)
+      .then((result) => {
+        created = result;
+        if (!active) {
+          result.dispose();
+          return;
+        }
+        result.onProgress = (samples, max) => setProgress({ samples, max });
+        setTracer(result);
+      })
+      .catch((error) => {
+        console.warn("WebGPU path tracer unavailable, using WebGL:", error);
+        if (active) onFallback?.();
+      });
+    return () => {
+      active = false;
+      created?.dispose();
+    };
+  }, [onFallback]);
+
+  useEffect(() => {
+    tracer?.setSize(imageWidth, imageHeight);
+  }, [tracer, imageWidth, imageHeight]);
+
+  useEffect(() => {
+    // Book units: the WebGL renderer scales the book by (zoom / dpr) and uses
+    // a frustum of (viewWidth / CAMERA_ZOOM); dividing one by the other gives
+    // the visible extent around the unscaled book.
+    tracer?.setCamera({
+      position: CAMERA_POSITION,
+      target: new Vector3(0, 0, 0),
+      halfWidth: imageWidth / (2 * CAMERA_ZOOM * zoom),
+      halfHeight: imageHeight / (2 * CAMERA_ZOOM * zoom),
+    });
+  }, [tracer, imageWidth, imageHeight, zoom]);
+
+  useEffect(() => {
+    tracer?.setScene(scene);
+  }, [tracer, scene]);
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      getImage: async () => {
+        if (tracer) return tracer.toCanvas();
+        const empty = document.createElement("canvas");
+        empty.width = Math.round(imageWidth);
+        empty.height = Math.round(imageHeight);
+        return empty;
+      },
+      element: () => canvasRef.current,
+    }),
+    [tracer, imageWidth, imageHeight],
+  );
+
+  const done = progress.samples >= progress.max;
   return (
-    <group>
-      <mesh castShadow receiveShadow position={[0, 0, spineAspect / 2]}>
-        <planeGeometry args={[coverAspect, 1]} />
-        <meshStandardMaterial
-          map={coverMap}
-          normalMap={coverNormalMap}
-          side={2}
-          shadowSide={2}
-          roughness={0.1}
-          normalScale={0.5}
-        />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[0, -Math.PI / 2.0, 0]}
-        position={[-coverAspect / 2, 0, 0]}
+    <>
+      <canvas
+        ref={canvasRef}
+        style={{ width: `${viewWidth}px`, height: `${viewHeight}px` }}
+      />
+      <div
+        data-done={done ? true : undefined}
+        className="absolute -top-8 left-0 text-xs text-gray-400 transition-opacity duration-1000 data-[done]:opacity-0"
       >
-        <planeGeometry args={[spineAspect, 1]} />
-        <meshStandardMaterial
-          map={spineMap}
-          normalMap={spineNormalMap}
-          side={2}
-          shadowSide={2}
-          roughness={0.1}
-          normalScale={0.5}
-        />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[-Math.PI / 2.0, 0, 0]}
-        position={[0, 0.49, 0]}
-      >
-        <planeGeometry args={[coverAspect, spineAspect]} />
-        <meshStandardMaterial map={pageMap} side={2} shadowSide={2} />
-      </mesh>
-      <mesh castShadow receiveShadow position={[0, 0, -spineAspect / 2]}>
-        <planeGeometry args={[coverAspect, 1]} />
-        <meshStandardMaterial
-          normalMap={coverNormalMap}
-          side={2}
-          shadowSide={2}
-          color={backColor}
-          roughness={0.1}
-          normalScale={0.5}
-        />
-      </mesh>
-      <mesh castShadow position={[0, -0.25, 0]}>
-        <boxGeometry args={[coverAspect - 0.01, 0.5, spineAspect - 0.01]} />
-        <shadowMaterial />
-      </mesh>
-    </group>
+        Ray tracing (WebGPU): {progress.samples} / {progress.max} samples
+      </div>
+    </>
   );
 }
 
-function PerfectBoundBook({
-  coverMap,
-  spineMap,
-}: {
-  coverMap: Texture;
-  spineMap: Texture;
-}) {
-  const pageMap = useLoader(TextureLoader, "page-effect.png");
-  const coverNormalMap = useLoader(
-    TextureLoader,
-    "perfectbound-cover-normal.png",
-  );
-  const spineNormalMap = useLoader(
-    TextureLoader,
-    "perfectbound-spine-normal.png",
-  );
-  const coverAspect = coverMap.image.width / coverMap.image.height;
-  const spineAspect = spineMap.image.width / spineMap.image.height;
-  return (
-    <group>
-      <mesh castShadow receiveShadow position={[0, 0, spineAspect / 2]}>
-        <planeGeometry args={[coverAspect, 1]} />
-        <meshStandardMaterial
-          map={coverMap}
-          normalMap={coverNormalMap}
-          side={2}
-          shadowSide={2}
-          normalScale={0.7}
-        />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[0, -Math.PI / 2.0, 0]}
-        position={[-coverAspect / 2, 0, 0]}
-      >
-        <planeGeometry args={[spineAspect, 1]} />
-        <meshStandardMaterial
-          map={spineMap}
-          normalMap={spineNormalMap}
-          side={2}
-          shadowSide={2}
-          normalScale={0.7}
-        />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[-Math.PI / 2.0, 0, 0]}
-        position={[0, 0.5, 0]}
-      >
-        <planeGeometry args={[coverAspect, spineAspect]} />
-        <meshStandardMaterial map={pageMap} side={2} shadowSide={2} />
-      </mesh>
-      <mesh castShadow position={[0, -0.25, 0]}>
-        <boxGeometry args={[coverAspect - 0.01, 0.5, spineAspect - 0.01]} />
-        <shadowMaterial />
-      </mesh>
-    </group>
-  );
-}
+function RasterizedView({ scene, dpr, zoom, handleRef }: ViewProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
-interface GeometryContainer {
-  geometry: BufferGeometry;
-}
-
-function SaddlestitchBook({ coverMap }: { coverMap: Texture }) {
-  const pageMap = useLoader(TextureLoader, "page-effect.png");
-  const coverAspect = coverMap.image.width / coverMap.image.height;
-  const { nodes } = useGLTF("saddlestitch.glb");
-  return (
-    <group scale={[coverAspect, 1, 1]} position={[0, -0.002, 0]}>
-      <mesh
-        castShadow
-        receiveShadow
-        geometry={(nodes.Cover as unknown as GeometryContainer).geometry}
-      >
-        <meshStandardMaterial map={coverMap} side={2} shadowSide={2} />
-      </mesh>
-      <mesh
-        receiveShadow
-        geometry={(nodes.Pages as unknown as GeometryContainer).geometry}
-      >
-        <meshStandardMaterial map={pageMap} side={2} />
-      </mesh>
-    </group>
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      getImage: async () => {
+        const source = canvasRef.current!;
+        const out = document.createElement("canvas");
+        out.width = source.width;
+        out.height = source.height;
+        out.getContext("2d")!.drawImage(source, 0, 0);
+        return out;
+      },
+      element: () => canvasRef.current,
+    }),
+    [],
   );
-}
 
-function SpiralBoundBook({
-  coverMap,
-  spineWidth,
-}: {
-  coverMap: Texture;
-  spineWidth: number;
-}) {
-  const pageMap = useLoader(TextureLoader, "page-effect.png");
-  const spineMap = useLoader(TextureLoader, "page-effect-vertical.png");
-  const spineNormalMap = useLoader(
-    TextureLoader,
-    "spiralbound-spine-normal.png",
-  );
-  const coverAspect = coverMap.image.width / coverMap.image.height;
-  const spineAspect = spineMap.image.width / spineMap.image.height;
   return (
-    <group>
-      <mesh castShadow receiveShadow position={[0, 0, spineWidth / 2]}>
-        <planeGeometry args={[coverAspect, 1]} />
-        <meshStandardMaterial
-          map={coverMap}
-          side={2}
-          shadowSide={2}
-          normalScale={0.7}
+    <Canvas
+      ref={canvasRef}
+      shadows
+      orthographic
+      camera={{
+        position: CAMERA_POSITION.toArray(),
+        zoom: CAMERA_ZOOM,
+        near: 1,
+        far: 200,
+      }}
+      gl={{ antialias: true, preserveDrawingBuffer: true }}
+      dpr={[dpr, dpr]}
+    >
+      <pointLight
+        color={0xffffff}
+        position={[-9, 25, 10]}
+        intensity={7300.0}
+        distance={0}
+      />
+      <EffectComposer enableNormalPass multisampling={32}>
+        <BrightnessContrast contrast={0.1} />
+        <FXAA />
+        <N8AO
+          color="black"
+          aoRadius={0.05}
+          intensity={3}
+          aoSamples={300}
+          denoiseSamples={16}
         />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[0, -Math.PI / 2.0, 0]}
-        position={[-coverAspect / 2, 0, 0]}
-      >
-        <planeGeometry args={[spineWidth, 1]} />
-        <meshStandardMaterial
-          map={spineMap}
-          normalMap={spineNormalMap}
-          side={2}
-          shadowSide={2}
-          normalScale={0.35}
-        />
-      </mesh>
-      <mesh
-        castShadow
-        receiveShadow
-        rotation={[-Math.PI / 2.0, 0, 0]}
-        position={[0, 0.5, 0]}
-      >
-        <planeGeometry args={[coverAspect, spineWidth]} />
-        <meshStandardMaterial map={pageMap} side={2} shadowSide={2} />
-      </mesh>
-      <mesh castShadow position={[0, -0.25, 0]}>
-        <boxGeometry args={[coverAspect - 0.01, 0.5, spineAspect - 0.01]} />
-        <shadowMaterial />
-      </mesh>
-    </group>
+      </EffectComposer>
+      <group scale={zoom / dpr}>
+        <primitive object={scene} />
+        <mesh
+          castShadow
+          rotation={[-Math.PI / 2.0, 0, 0]}
+          position={[0, -0.501, 0]}
+        >
+          <planeGeometry args={[2, 2]} />
+          <shadowMaterial transparent opacity={0} />
+        </mesh>
+        <AccumulativeShadows
+          key={scene.uuid}
+          position={[0, -0.5, 0]}
+          temporal
+          frames={100}
+          alphaTest={0.99}
+          opacity={1.0}
+        >
+          <RandomizedLight radius={35} position={[5, 25, 5]} bias={0.001} />
+        </AccumulativeShadows>
+      </group>
+    </Canvas>
   );
 }
 
@@ -241,6 +307,8 @@ export default function BookDisplay({
   bookType,
   scalingMode,
   size,
+  renderer,
+  ref,
 }: {
   coverUrl: string;
   spineUrl: string;
@@ -249,12 +317,31 @@ export default function BookDisplay({
   bookType: BookType;
   scalingMode: ScalingMode;
   size: number;
+  renderer: RendererType;
+  ref?: Ref<BookDisplayHandle>;
 }) {
-  const coverMap = useLoader(TextureLoader, coverUrl);
-  const spineMap = useLoader(TextureLoader, spineUrl);
+  const assets = useBookAssets();
+  const coverMap = useTexture(coverUrl);
+  const spineMap = useTexture(spineUrl);
+  const [webgpuFailed, setWebgpuFailed] = useState(false);
+  const onFallback = useMemo(() => () => setWebgpuFailed(true), []);
 
-  const coverAspect = coverMap.image.width / coverMap.image.height;
-  const spineAspect = spineMap.image.width / spineMap.image.height;
+  const scene = useMemo(() => {
+    if (!assets || !coverMap || !spineMap) return null;
+    return buildBookScene(
+      { bookType, coverMap, spineMap, backColor, spineWidth },
+      assets,
+    );
+  }, [assets, coverMap, spineMap, bookType, backColor, spineWidth]);
+
+  useEffect(() => {
+    return () => {
+      if (scene) disposeBookScene(scene);
+    };
+  }, [scene]);
+
+  const coverAspect = coverMap ? aspectOf(coverMap) : 1;
+  const spineAspect = spineMap ? aspectOf(spineMap) : 0;
 
   let { imageWidth, imageHeight, zoom } = useMemo(() => {
     let itemScalingInv = coverAspect;
@@ -288,9 +375,22 @@ export default function BookDisplay({
   const viewWidth = imageWidth / dpr;
   const viewHeight = imageHeight / dpr;
 
-  useEffect(() => {
-    console.log("zoom: ", zoom);
-  }, [zoom]);
+  const useRaytracer =
+    renderer === RendererType.Raytraced && isWebGPUAvailable() && !webgpuFailed;
+
+  const viewProps: ViewProps | null = scene
+    ? {
+        scene,
+        imageWidth,
+        imageHeight,
+        viewWidth,
+        viewHeight,
+        dpr,
+        zoom,
+        handleRef: ref ?? null,
+        onFallback,
+      }
+    : null;
 
   return (
     <div
@@ -300,66 +400,13 @@ export default function BookDisplay({
       }}
       className="relative flex flex-col items-center"
     >
-      <Canvas
-        shadows
-        orthographic
-        camera={{ position: [-4, 1.5, 10], zoom: 400, near: 1, far: 200 }}
-        gl={{ antialias: true, preserveDrawingBuffer: true }}
-        dpr={[dpr, dpr]}
-      >
-        <pointLight
-          color={0xffffff}
-          position={[-9, 25, 10]}
-          intensity={7300.0}
-          distance={0}
-        />
-        <EffectComposer enableNormalPass multisampling={32}>
-          <BrightnessContrast contrast={0.1} />
-          <FXAA />
-          <N8AO
-            color="black"
-            aoRadius={0.05}
-            intensity={3}
-            aoSamples={300}
-            denoiseSamples={16}
-          />
-        </EffectComposer>
-        <group scale={zoom / dpr}>
-          {bookType === BookType.Hardcover ? (
-            <HardcoverBook
-              coverMap={coverMap}
-              spineMap={spineMap}
-              backColor={backColor}
-            />
-          ) : null}
-          {bookType === BookType.PerfectBound ? (
-            <PerfectBoundBook coverMap={coverMap} spineMap={spineMap} />
-          ) : null}
-          {bookType === BookType.Saddlestitch ? (
-            <SaddlestitchBook coverMap={coverMap} />
-          ) : null}
-          {bookType === BookType.SpiralBound ? (
-            <SpiralBoundBook coverMap={coverMap} spineWidth={spineWidth} />
-          ) : null}
-          <mesh
-            castShadow
-            rotation={[-Math.PI / 2.0, 0, 0]}
-            position={[0, -0.501, 0]}
-          >
-            <planeGeometry args={[2, 2]} />
-            <shadowMaterial transparent opacity={0} />
-          </mesh>
-          <AccumulativeShadows
-            position={[0, -0.5, 0]}
-            temporal
-            frames={100}
-            alphaTest={0.99}
-            opacity={1.0}
-          >
-            <RandomizedLight radius={35} position={[5, 25, 5]} bias={0.001} />
-          </AccumulativeShadows>
-        </group>
-      </Canvas>
+      {viewProps ? (
+        useRaytracer ? (
+          <RaytracedView {...viewProps} />
+        ) : (
+          <RasterizedView {...viewProps} />
+        )
+      ) : null}
       <div className="text-gray-200 text-sm font-medium absolute -bottom-8 text-center px-4 py-2 rounded-md z-10 bg-gray-600">
         <div>
           {imageWidth.toFixed(0)} &times; {imageHeight.toFixed(0)} pixels

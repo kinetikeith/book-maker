@@ -1,6 +1,7 @@
 import { useDropzone } from "react-dropzone";
-import BookDisplay from "./components/BookDisplay";
-import { BookType, ScalingMode } from "./enums.ts";
+import BookDisplay, { BookDisplayHandle } from "./components/BookDisplay";
+import { BookType, RendererType, ScalingMode } from "./enums.ts";
+import { isWebGPUAvailable } from "./raytracer/PathTracer.ts";
 import {
   ChangeEvent,
   ClipboardEvent,
@@ -73,6 +74,11 @@ const bookTypeLabels = new Map<BookType, string>([
   [BookType.SpiralBound, "Spiral bound (partial)"],
 ]);
 
+const rendererLabels = new Map<RendererType, string>([
+  [RendererType.Raytraced, "Ray traced (WebGPU)"],
+  [RendererType.Rasterized, "Rasterized (WebGL)"],
+]);
+
 const scalingModeLabels = new Map<ScalingMode, string>([
   [ScalingMode.FixedWidth, "Fixed Width"],
   [ScalingMode.FixedHeight, "Fixed Height"],
@@ -108,6 +114,10 @@ export default function App() {
   const [backColor, setBackColor] = useState("#3db999");
   const [backColorTemp, setBackColorTemp] = useState("#3db999");
   const [bookType, setBookType] = useState<BookType>(BookType.PerfectBound);
+  const [renderer, setRenderer] = useState<RendererType>(
+    isWebGPUAvailable() ? RendererType.Raytraced : RendererType.Rasterized,
+  );
+  const displayRef = useRef<BookDisplayHandle>(null);
 
   const [scalingMode, setScalingMode] = useState<ScalingMode>(
     ScalingMode.FixedWidth,
@@ -200,18 +210,21 @@ export default function App() {
   const isDragActive = isCoverDragActive || isSpineDragActive;
 
   const triggerDownload = useCallback(async () => {
-    const canvas: HTMLCanvasElement | null = document.querySelector("canvas");
-    if (canvas !== null)
-      FileSaver.saveAs(await canvasToBlob(canvas), `${fileName}.png`);
+    const display = displayRef.current;
+    if (display !== null)
+      FileSaver.saveAs(
+        await canvasToBlob(await display.getImage()),
+        `${fileName}.png`,
+      );
   }, [fileName]);
 
   const triggerCopy = useCallback(async () => {
-    const canvas: HTMLCanvasElement | null = document.querySelector("canvas");
-    if (canvas !== null) {
+    const display = displayRef.current;
+    if (display !== null) {
       try {
         await navigator.clipboard.write([
           new ClipboardItem({
-            "image/png": canvasToBlob(canvas),
+            "image/png": display.getImage().then(canvasToBlob),
           }),
         ]);
         setCopied(true);
@@ -221,33 +234,28 @@ export default function App() {
     }
   }, []);
 
-  const triggerColorPick = useCallback((event: MouseEvent) => {
-    const canvas: HTMLCanvasElement | null = event.target as HTMLCanvasElement;
-    if (canvas !== null) {
-      const rect = canvas.getBoundingClientRect();
-      const x = ((event.clientX - rect.left) * canvas.width) / rect.width;
-      const y = ((rect.bottom - event.clientY) * canvas.height) / rect.height;
-      //console.log(rect.width / canvas.width, rect.height / canvas.height);
-      const context = canvas.getContext("webgl2");
-      if (context === null) return;
-      const pixels = new Uint8Array(4);
-      context.readPixels(
-        x,
-        y,
-        1,
-        1,
-        context.RGBA,
-        context.UNSIGNED_BYTE,
-        pixels,
-      );
-      setBackColor(rgbToHex(pixels[0], pixels[1], pixels[2]));
-    }
+  const triggerColorPick = useCallback(async (event: MouseEvent) => {
+    const display = displayRef.current;
+    const element = display?.element();
+    if (!display || !element) return;
+    const rect = element.getBoundingClientRect();
+    const image = await display.getImage();
+    const x = Math.floor(
+      ((event.clientX - rect.left) * image.width) / rect.width,
+    );
+    const y = Math.floor(
+      ((event.clientY - rect.top) * image.height) / rect.height,
+    );
+    const context = image.getContext("2d");
+    if (context === null) return;
+    const pixels = context.getImageData(x, y, 1, 1).data;
+    setBackColor(rgbToHex(pixels[0], pixels[1], pixels[2]));
   }, []);
 
   const triggerColorPickStart = useCallback(() => {
-    const canvas: HTMLCanvasElement | null = document.querySelector("canvas");
-    if (canvas !== null) {
-      canvas.addEventListener("click", triggerColorPick, { once: true });
+    const element = displayRef.current?.element();
+    if (element) {
+      element.addEventListener("click", triggerColorPick, { once: true });
     }
   }, [triggerColorPick]);
 
@@ -489,6 +497,31 @@ export default function App() {
             </div>
           </div>
         </Field>
+        {isWebGPUAvailable() ? (
+          <Field>
+            <Label className="block mb-2 text-sm font-medium text-white">
+              Renderer
+            </Label>
+            <div className="relative z-10">
+              <Listbox value={renderer} onChange={setRenderer}>
+                <ListboxButton className="border text-sm rounded-lg block w-full text-left p-2.5 bg-gray-700 border-gray-600 placeholder-gray-400 text-white focus:ring-blue-500 focus:border-blue-500">
+                  {rendererLabels.get(renderer)}
+                </ListboxButton>
+                <ListboxOptions className="absolute inset-x-0 top-0 border text-sm rounded-lg block overflow-clip w-full bg-gray-700 border-gray-600 placeholder-gray-400 text-white focus:ring-blue-500 focus:border-blue-500">
+                  {[...rendererLabels.entries()].map(([value, label]) => (
+                    <ListboxOption
+                      value={value}
+                      key={value}
+                      className="p-2.5 hover:bg-gray-800 cursor-pointer"
+                    >
+                      {label}
+                    </ListboxOption>
+                  ))}
+                </ListboxOptions>
+              </Listbox>
+            </div>
+          </Field>
+        ) : null}
         <Button
           onClick={triggerDownload}
           className="text-white focus:ring-4 font-medium rounded-lg text-sm px-5 py-2.5 me-2 mb-2 bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-blue-800 w-full"
@@ -512,6 +545,8 @@ export default function App() {
           scalingMode={scalingMode}
           spineWidth={spineWidth}
           size={size}
+          renderer={renderer}
+          ref={displayRef}
         />
       </main>
       <footer className="row-start-3 flex gap-6 flex-wrap items-center justify-center"></footer>
