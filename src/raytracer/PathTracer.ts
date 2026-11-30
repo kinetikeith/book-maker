@@ -7,7 +7,12 @@ import {
   OrthoCamera,
 } from "../scene/framing.ts";
 
-import { displayShader, MAX_TEXTURES, traceShader } from "./shaders.ts";
+import {
+  blurShader,
+  displayShader,
+  MAX_TEXTURES,
+  traceShader,
+} from "./shaders.ts";
 
 export type PathTracerCamera = OrthoCamera;
 
@@ -43,6 +48,14 @@ export interface PathTracerSettings {
   exposure: number;
   /** ACES filmic tone mapping instead of a plain clamp. */
   acesToneMapping: boolean;
+  /**
+   * 2D inner shadow along the inside of the book's silhouette, so white
+   * books stay distinct from a white background. Radius is a fraction of the
+   * larger image dimension (kept below 0.02); opacity is the darkening at
+   * full strength. It changes only the book's colour, never the ground shadow.
+   */
+  innerShadowRadius: number;
+  innerShadowOpacity: number;
   contrast: number;
 }
 
@@ -64,6 +77,8 @@ export const defaultSettings: PathTracerSettings = {
   // colours, as the WebGL renderer does.
   exposure: 0.85,
   acesToneMapping: false,
+  innerShadowRadius: 0.012,
+  innerShadowOpacity: 0.3,
   contrast: 0.1,
 };
 
@@ -120,6 +135,13 @@ export class PathTracer {
   private readonly canvasFormat: GPUTextureFormat;
 
   private readonly tracePipeline: GPUComputePipeline;
+  private readonly silhouettePipeline: GPUComputePipeline;
+  private readonly blurPipeline: GPUComputePipeline;
+  private readonly blurUniforms: [GPUBuffer, GPUBuffer];
+  /** Book coverage, then (after the blur) the inner-shadow amount. */
+  private innerShadowBuffer: GPUBuffer | null = null;
+  private blurTempBuffer: GPUBuffer | null = null;
+  private innerShadowDirty = true;
   private readonly displayPipeline: GPURenderPipeline;
   private readonly readbackPipeline: GPURenderPipeline;
   private readonly sampler: GPUSampler;
@@ -177,6 +199,23 @@ export class PathTracer {
       layout: "auto",
       compute: { module: traceModule, entryPoint: "main" },
     });
+    this.silhouettePipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: traceModule, entryPoint: "silhouette" },
+    });
+    this.blurPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: {
+        module: device.createShaderModule({ code: blurShader }),
+        entryPoint: "main",
+      },
+    });
+    const blurUniform = () =>
+      device.createBuffer({
+        size: 32,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    this.blurUniforms = [blurUniform(), blurUniform()];
 
     const displayModule = device.createShaderModule({ code: displayShader });
     const makeDisplayPipeline = (
@@ -221,7 +260,7 @@ export class PathTracer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.displayUniforms = device.createBuffer({
-      size: 32,
+      size: 48,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
   }
@@ -263,6 +302,15 @@ export class PathTracer {
       size: width * height * 16,
       usage: GPUBufferUsage.STORAGE,
     });
+    this.innerShadowBuffer?.destroy();
+    this.blurTempBuffer?.destroy();
+    const maskBuffer = () =>
+      this.device.createBuffer({
+        size: width * height * 4,
+        usage: GPUBufferUsage.STORAGE,
+      });
+    this.innerShadowBuffer = maskBuffer();
+    this.blurTempBuffer = maskBuffer();
     this.sceneBindGroup = null;
     this.displayBindGroup = null;
     this.reset();
@@ -278,6 +326,7 @@ export class PathTracer {
     this.frame = 0;
     this.samples = 0;
     this.passRow = 0;
+    this.innerShadowDirty = true;
     this.onProgress?.(0, this.settings.maxSamples);
     this.start();
   }
@@ -387,6 +436,7 @@ export class PathTracer {
       entries: [
         { binding: 0, resource: { buffer: this.displayUniforms } },
         { binding: 1, resource: { buffer: this.accumBuffer! } },
+        { binding: 2, resource: { buffer: this.innerShadowBuffer! } },
       ],
     });
   }
@@ -482,7 +532,7 @@ export class PathTracer {
   }
 
   private writeDisplayUniforms() {
-    const buffer = new ArrayBuffer(32);
+    const buffer = new ArrayBuffer(48);
     const u32 = new Uint32Array(buffer);
     const f32 = new Float32Array(buffer);
     u32[0] = this.width;
@@ -493,6 +543,7 @@ export class PathTracer {
     f32[5] = this.settings.contrast;
     u32[6] = this.passSpp;
     u32[7] = this.settings.acesToneMapping ? 1 : 0;
+    f32[8] = this.settings.innerShadowOpacity;
     this.device.queue.writeBuffer(this.displayUniforms, 0, buffer);
   }
 
@@ -524,6 +575,10 @@ export class PathTracer {
     this.writeDisplayUniforms();
 
     const encoder = this.device.createCommandEncoder();
+    if (this.innerShadowDirty) {
+      this.encodeInnerShadow(encoder);
+      this.innerShadowDirty = false;
+    }
     const pass = encoder.beginComputePass();
     pass.setPipeline(this.tracePipeline);
     pass.setBindGroup(0, this.sceneBindGroup!);
@@ -542,6 +597,94 @@ export class PathTracer {
     this.device.queue.submit([encoder.finish()]);
     this.onProgress?.(this.samples, this.settings.maxSamples);
     return rowEnd - rowStart;
+  }
+
+  /**
+   * Builds the 2D inner-shadow mask: book coverage from a lighting-free
+   * silhouette pass, then a separable Gaussian blur of "not book". Runs
+   * once per reset (the silhouette only changes with scene, camera or size).
+   * Relies on the trace uniforms already written for this frame.
+   */
+  private encodeInnerShadow(encoder: GPUCommandEncoder) {
+    const [tris, nodes] = this.sceneBuffers;
+    const groups = Math.ceil(this.width / 8);
+    const rows = Math.ceil(this.height / 8);
+
+    const silhouette = encoder.beginComputePass();
+    silhouette.setPipeline(this.silhouettePipeline);
+    silhouette.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: this.silhouettePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.traceUniforms } },
+          { binding: 1, resource: { buffer: tris } },
+          { binding: 2, resource: { buffer: nodes } },
+        ],
+      }),
+    );
+    silhouette.setBindGroup(
+      3,
+      this.device.createBindGroup({
+        layout: this.silhouettePipeline.getBindGroupLayout(3),
+        entries: [
+          { binding: 0, resource: { buffer: this.innerShadowBuffer! } },
+        ],
+      }),
+    );
+    silhouette.dispatchWorkgroups(groups, rows);
+    silhouette.end();
+
+    const radiusPx = Math.max(
+      1,
+      Math.round(
+        Math.min(this.settings.innerShadowRadius, 0.02) *
+          Math.max(this.width, this.height),
+      ),
+    );
+    const blurPass = (
+      uniforms: GPUBuffer,
+      horizontal: boolean,
+      src: GPUBuffer,
+      dst: GPUBuffer,
+    ) => {
+      const data = new ArrayBuffer(32);
+      const u32 = new Uint32Array(data);
+      const f32 = new Float32Array(data);
+      u32[0] = this.width;
+      u32[1] = this.height;
+      u32[2] = radiusPx;
+      u32[3] = horizontal ? 1 : 0;
+      f32[4] = radiusPx / 3; // the kernel spans +-3 sigma
+      this.device.queue.writeBuffer(uniforms, 0, data);
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.blurPipeline);
+      pass.setBindGroup(
+        0,
+        this.device.createBindGroup({
+          layout: this.blurPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: uniforms } },
+            { binding: 1, resource: { buffer: src } },
+            { binding: 2, resource: { buffer: dst } },
+          ],
+        }),
+      );
+      pass.dispatchWorkgroups(groups, rows);
+      pass.end();
+    };
+    blurPass(
+      this.blurUniforms[0],
+      true,
+      this.innerShadowBuffer!,
+      this.blurTempBuffer!,
+    );
+    blurPass(
+      this.blurUniforms[1],
+      false,
+      this.blurTempBuffer!,
+      this.innerShadowBuffer!,
+    );
   }
 
   private encodeDisplay(
@@ -701,6 +844,9 @@ export class PathTracer {
     for (const buffer of this.sceneBuffers) buffer.destroy();
     for (const texture of this.sceneTextures) texture.destroy();
     this.accumBuffer?.destroy();
+    this.innerShadowBuffer?.destroy();
+    this.blurTempBuffer?.destroy();
+    for (const buffer of this.blurUniforms) buffer.destroy();
     this.traceUniforms.destroy();
     this.displayUniforms.destroy();
     this.placeholderTexture.destroy();

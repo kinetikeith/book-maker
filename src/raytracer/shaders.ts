@@ -508,6 +508,30 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     accum[index] += sum;
   }
 }
+
+// ---------------------------------------------------------------- silhouette
+// Book coverage per pixel (0..1) from 2x2 stratified primary rays, used to
+// build the 2D inner shadow. Lighting-free, so it is cheap.
+@group(3) @binding(0) var<storage, read_write> silhouetteOut: array<f32>;
+
+@compute @workgroup_size(8, 8)
+fn silhouette(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= u.size.x || gid.y >= u.size.y) { return; }
+  var covered = 0.0;
+  for (var i = 0u; i < 4u; i++) {
+    let offset = vec2f(f32(i & 1u), f32(i >> 1u)) * 0.5 + 0.25;
+    let pixel = vec2f(gid.xy) + offset;
+    let ndc = vec2f(
+      (pixel.x / f32(u.size.x)) * 2.0 - 1.0,
+      1.0 - (pixel.y / f32(u.size.y)) * 2.0,
+    );
+    let ro = u.camOrigin.xyz + u.camRight.xyz * ndc.x + u.camUp.xyz * ndc.y;
+    if (traceScene(ro, u.camForward.xyz, INF, true).tri != 0xffffffffu) {
+      covered += 0.25;
+    }
+  }
+  silhouetteOut[gid.y * u.size.x + gid.x] = covered;
+}
 `;
 
 /**
@@ -528,10 +552,16 @@ struct DisplayUniforms {
   contrast: f32,
   passSpp: u32,
   toneMapping: u32,  // 0 = none (clamp, like the WebGL renderer), 1 = ACES
+  innerShadowOpacity: f32,
+  pad0: f32,
+  pad1: vec2f,
 };
 
 @group(0) @binding(0) var<uniform> d: DisplayUniforms;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
+// Blurred "outside the book" mask (see blurShader): ~0 deep inside the
+// book's silhouette, ~0.5 on its edge.
+@group(0) @binding(2) var<storage, read> innerShadow: array<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -587,7 +617,56 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   var color = linearToSrgb(clamp(linear, vec3f(0.0), vec3f(1.0)));
   let factor = select(1.0 + d.contrast, 1.0 / (1.0 - d.contrast), d.contrast > 0.0);
   color = clamp((color - 0.5) * factor + 0.5, vec3f(0.0), vec3f(1.0));
+  // 2D inner shadow: darken the book's colour near its silhouette edge.
+  // Only colour changes; alpha (and so the ground shadow) is untouched, and
+  // ground-only pixels are black already.
+  color *= 1.0 - d.innerShadowOpacity * clamp(innerShadow[index], 0.0, 1.0);
   if (PREMULTIPLIED) { return vec4f(color * alpha, alpha); }
   return vec4f(color, alpha);
+}
+`;
+
+/**
+ * Separable Gaussian blur used for the 2D inner shadow. The first
+ * (horizontal) pass blurs 1 - coverage, i.e. "not book"; the second
+ * (vertical) pass blurs that result. Pixels outside the image count as
+ * "not book".
+ */
+export const blurShader = /* wgsl */ `
+struct BlurUniforms {
+  size: vec2u,
+  radius: u32,       // kernel half-width in pixels
+  horizontal: u32,   // 1: horizontal pass on 1 - coverage; 0: vertical pass
+  sigma: f32,
+  pad0: f32,
+  pad1: vec2f,
+};
+
+@group(0) @binding(0) var<uniform> b: BlurUniforms;
+@group(0) @binding(1) var<storage, read> src: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<f32>;
+
+fn sampleOutside(x: i32, y: i32) -> f32 {
+  if (x < 0 || y < 0 || x >= i32(b.size.x) || y >= i32(b.size.y)) { return 1.0; }
+  let v = src[u32(y) * b.size.x + u32(x)];
+  return select(v, 1.0 - v, b.horizontal == 1u);
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= b.size.x || gid.y >= b.size.y) { return; }
+  let r = i32(b.radius);
+  let inv2s2 = 1.0 / (2.0 * b.sigma * b.sigma);
+  var sum = 0.0;
+  var weight = 0.0;
+  for (var k = -r; k <= r; k++) {
+    let w = exp(-f32(k * k) * inv2s2);
+    var x = i32(gid.x);
+    var y = i32(gid.y);
+    if (b.horizontal == 1u) { x += k; } else { y += k; }
+    sum += w * sampleOutside(x, y);
+    weight += w;
+  }
+  dst[gid.y * b.size.x + gid.x] = sum / weight;
 }
 `;
