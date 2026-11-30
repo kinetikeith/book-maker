@@ -16,16 +16,24 @@ export interface PathTracerSettings {
   keyLightPosition: Vector3;
   keyLightIntensity: number;
   keyLightRadius: number;
-  /** Light used only to compute the soft shadow on the transparent ground. */
+  /**
+   * Ground shadow, modelled on drei's <AccumulativeShadows> +
+   * <RandomizedLight> used by the WebGL renderer: directional lights jittered
+   * inside a cube of side `shadowLightSpread` around `shadowLightPosition`,
+   * mixed with uniform sky light in proportion `groundShadowAmbient`.
+   */
   shadowLightPosition: Vector3;
-  shadowLightRadius: number;
+  shadowLightSpread: number;
   /** Uniform sky radiance (linear RGB). */
   environment: [number, number, number];
   groundHeight: number;
   groundAlbedo: number;
-  /** 0 = ground shadow purely from ambient occlusion, 1 = purely from the shadow light. */
-  groundShadowLightWeight: number;
-  groundAoDistance: number;
+  groundShadowAmbient: number;
+  /**
+   * AccumulativeShadows' alphaTest: shadow alpha = 1 - 3 * light / alphaTest,
+   * so only strongly occluded ground shows. Raise for a broader shadow.
+   */
+  groundShadowAlphaTest: number;
   groundShadowOpacity: number;
   maxBounces: number;
   maxSamples: number;
@@ -40,13 +48,13 @@ export const defaultSettings: PathTracerSettings = {
   keyLightIntensity: 7300,
   keyLightRadius: 1.5,
   shadowLightPosition: new Vector3(5, 25, 5),
-  shadowLightRadius: 10,
+  shadowLightSpread: 35,
   environment: [0.12, 0.12, 0.12],
   groundHeight: -0.5,
   groundAlbedo: 0.1,
-  groundShadowLightWeight: 0.6,
-  groundAoDistance: 0.35,
-  groundShadowOpacity: 0.85,
+  groundShadowAmbient: 0.5,
+  groundShadowAlphaTest: 0.99,
+  groundShadowOpacity: 1,
   maxBounces: 4,
   maxSamples: 512,
   // Calibrated so a cover facing the camera reproduces its artwork's
@@ -427,7 +435,7 @@ export class PathTracer {
         s.shadowLightPosition.x,
         s.shadowLightPosition.y,
         s.shadowLightPosition.z,
-        s.shadowLightRadius,
+        s.shadowLightSpread,
       ],
       24,
     );
@@ -435,8 +443,8 @@ export class PathTracer {
     f32.set(
       [
         s.groundAlbedo,
-        s.groundShadowLightWeight,
-        s.groundAoDistance,
+        s.groundShadowAmbient,
+        s.groundShadowAlphaTest,
         s.groundShadowOpacity,
       ],
       32,

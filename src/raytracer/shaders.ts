@@ -52,9 +52,9 @@ struct Uniforms {
   camForward: vec4f,       // xyz: view direction
   keyLight: vec4f,         // xyz: position, w: radius
   keyRadiance: vec4f,      // rgb: emitted radiance
-  shadowLight: vec4f,      // xyz: position, w: radius (ground shadow only)
+  shadowLight: vec4f,      // xyz: centre, w: cube side (ground shadow only)
   environment: vec4f,      // rgb: uniform sky radiance, w: ground height
-  groundParams: vec4f,     // x: albedo, y: light vs AO weight, z: AO distance, w: shadow opacity
+  groundParams: vec4f,     // x: albedo, y: shadow ambient fraction, z: shadow alphaTest, w: shadow opacity
   size: vec2u,
   frame: u32,
   samplesPerDispatch: u32,
@@ -369,16 +369,42 @@ fn groundRadiance(p: vec3f) -> vec3f {
   return u.groundParams.x * (direct + u.environment.rgb);
 }
 
-/** Fraction of light the book blocks from reaching a ground point, 0..1. */
-fn groundOcclusion(p: vec3f) -> f32 {
-  let up = vec3f(0.0, 1.0, 0.0);
-  let origin = p + up * EPS;
-  let ls = sampleSphereLight(p, u.shadowLight.xyz, u.shadowLight.w);
-  let lightBlocked = select(1.0, 0.0, visible(origin, ls.dir, ls.dist));
-  let aoDir = sampleCosine(up);
-  let aoBlocked = select(1.0, 0.0, visible(origin, aoDir, u.groundParams.z));
-  let wLight = u.groundParams.y;
-  return clamp(wLight * lightBlocked + (1.0 - wLight) * aoBlocked, 0.0, 1.0);
+const SHADOW_RAYS = 16u;
+
+/**
+ * Shadow-catcher alpha for a ground point, reproducing drei's
+ * AccumulativeShadows/RandomizedLight as used by the WebGL renderer:
+ *  - each light is directional, either jittered in a cube around
+ *    shadowLight.xyz (probability 1 - ambient) or a uniformly random sky
+ *    direction (probability ambient);
+ *  - a white Lambert plane accumulates light = mean(cos * visibility);
+ *  - alpha = (1 - 3 * light / alphaTest) * opacity, clamped.
+ * The per-sample estimate uses several rays so the thresholding is applied
+ * to a reasonably converged light value.
+ */
+fn groundShadowAlpha(p: vec3f) -> f32 {
+  let origin = p + vec3f(0.0, EPS, 0.0);
+  let ambient = u.groundParams.y;
+  var light = 0.0;
+  for (var i = 0u; i < SHADOW_RAYS; i++) {
+    var dir: vec3f;
+    if ((f32(i) + rand()) / f32(SHADOW_RAYS) < ambient) {
+      // Uniform direction on the upper hemisphere.
+      let r = rand2();
+      let y = r.x;
+      let s = sqrt(max(0.0, 1.0 - y * y));
+      let phi = 2.0 * PI * r.y;
+      dir = vec3f(cos(phi) * s, y, sin(phi) * s);
+    } else {
+      let jitter = (vec3f(rand(), rand(), rand()) - 0.5) * u.shadowLight.w;
+      dir = normalize(u.shadowLight.xyz + jitter);
+    }
+    if (dir.y > 0.0 && visible(origin, dir, INF)) {
+      light += dir.y;
+    }
+  }
+  light /= f32(SHADOW_RAYS);
+  return clamp(1.0 - 3.0 * light / u.groundParams.z, 0.0, 1.0) * u.groundParams.w;
 }
 
 fn tracePath(pixel: vec2f) -> vec4f {
@@ -397,7 +423,7 @@ fn tracePath(pixel: vec2f) -> vec4f {
   let tg = groundT(ro, rd);
   if (hit.tri == 0xffffffffu) {
     if (tg < INF) {
-      return vec4f(0.0, 0.0, 0.0, groundOcclusion(ro + rd * tg) * u.groundParams.w);
+      return vec4f(0.0, 0.0, 0.0, groundShadowAlpha(ro + rd * tg));
     }
     return vec4f(0.0);
   }
