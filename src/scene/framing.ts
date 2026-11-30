@@ -1,0 +1,98 @@
+import {
+  BufferAttribute,
+  Matrix4,
+  Mesh,
+  Object3D,
+  ShadowMaterial,
+  Vector3,
+} from "three";
+
+/** Orthographic camera description shared by both renderers. */
+export interface OrthoCamera {
+  /** Camera position; only its direction to `target` matters. */
+  position: Vector3;
+  target: Vector3;
+  /** Half of the visible width/height in scene units. */
+  halfWidth: number;
+  halfHeight: number;
+}
+
+/** Transparent space, in output-image pixels, between the book and each image edge. Negative = the book runs past that edge. */
+export interface Margins {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export function cameraBasis(camera: OrthoCamera) {
+  const forward = camera.target.clone().sub(camera.position).normalize();
+  const right = forward
+    .clone()
+    .cross(new Vector3(0, 1, 0))
+    .normalize();
+  const up = right.clone().cross(forward).normalize();
+  return { forward, right, up };
+}
+
+/**
+ * Exact screen-space margins of the book: every vertex of every visible
+ * (non shadow-only) mesh is projected with the orthographic camera, which is
+ * a linear map, so the extremes of the projected vertices are the extremes
+ * of the rendered silhouette. Transforms above `root` are ignored, matching
+ * the path tracer.
+ */
+export function measureBookMargins(
+  root: Object3D,
+  camera: OrthoCamera,
+  width: number,
+  height: number,
+): Margins {
+  root.updateWorldMatrix(true, true);
+  const parentInverse = root.parent
+    ? root.parent.matrixWorld.clone().invert()
+    : new Matrix4();
+  const { right, up } = cameraBasis(camera);
+  const world = new Matrix4();
+  const v = new Vector3();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  root.traverseVisible((object) => {
+    if (!(object instanceof Mesh)) return;
+    if (object.material instanceof ShadowMaterial) return;
+    world.multiplyMatrices(parentInverse, object.matrixWorld);
+    const position = object.geometry.getAttribute(
+      "position",
+    ) as BufferAttribute;
+    for (let i = 0; i < position.count; i++) {
+      v.fromBufferAttribute(position, i).applyMatrix4(world).sub(camera.target);
+      const x = v.dot(right);
+      const y = v.dot(up);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  });
+
+  if (minX === Infinity)
+    return {
+      left: width / 2,
+      right: width / 2,
+      top: height / 2,
+      bottom: height / 2,
+    };
+
+  // Scene units -> pixels. Image x runs left->right, y runs top->bottom.
+  const sx = width / (2 * camera.halfWidth);
+  const sy = height / (2 * camera.halfHeight);
+  return {
+    left: (minX + camera.halfWidth) * sx,
+    right: (camera.halfWidth - maxX) * sx,
+    top: (camera.halfHeight - maxY) * sy,
+    bottom: (minY + camera.halfHeight) * sy,
+  };
+}

@@ -1,15 +1,9 @@
 import { Object3D, Texture, Vector3 } from "three";
 import { buildSceneData, SceneData } from "./sceneData.ts";
+import { cameraBasis, OrthoCamera } from "../scene/framing.ts";
 import { displayShader, MAX_TEXTURES, traceShader } from "./shaders.ts";
 
-export interface PathTracerCamera {
-  /** Camera position; only its direction to `target` matters (orthographic). */
-  position: Vector3;
-  target: Vector3;
-  /** Half of the visible width/height in scene units. */
-  halfWidth: number;
-  halfHeight: number;
-}
+export type PathTracerCamera = OrthoCamera;
 
 export interface PathTracerSettings {
   /** Point light (candela, like three.js PointLight with decay 2). */
@@ -30,8 +24,11 @@ export interface PathTracerSettings {
   groundAlbedo: number;
   groundShadowAmbient: number;
   /**
-   * AccumulativeShadows' alphaTest: shadow alpha = 1 - 3 * light / alphaTest,
-   * so only strongly occluded ground shows. Raise for a broader shadow.
+   * Same role as AccumulativeShadows' alphaTest: shadow alpha =
+   * 1 - 3 * light / alphaTest. The WebGL view uses 0.99, which shows only
+   * strongly occluded ground; higher values give a larger, darker shadow.
+   * Unoccluded ground has light ~0.73, so keep this below ~2.1 or the whole
+   * ground plane starts to darken.
    */
   groundShadowAlphaTest: number;
   groundShadowOpacity: number;
@@ -53,7 +50,7 @@ export const defaultSettings: PathTracerSettings = {
   groundHeight: -0.5,
   groundAlbedo: 0.1,
   groundShadowAmbient: 0.5,
-  groundShadowAlphaTest: 0.99,
+  groundShadowAlphaTest: 1.6,
   groundShadowOpacity: 1,
   maxBounces: 4,
   maxSamples: 512,
@@ -385,12 +382,7 @@ export class PathTracer {
   private writeTraceUniforms(spp: number, rowStart: number, rowEnd: number) {
     const camera = this.camera!;
     const s = this.settings;
-    const forward = camera.target.clone().sub(camera.position).normalize();
-    const right = forward
-      .clone()
-      .cross(new Vector3(0, 1, 0))
-      .normalize();
-    const up = right.clone().cross(forward).normalize();
+    const { forward, right, up } = cameraBasis(camera);
     // Start rays well outside the scene; orthographic so only direction matters.
     const origin = camera.target.clone().addScaledVector(forward, -50);
 

@@ -32,6 +32,7 @@ import {
   disposeBookScene,
 } from "../scene/buildBookScene.ts";
 import { isWebGPUAvailable, PathTracer } from "../raytracer/PathTracer.ts";
+import { measureBookMargins, OrthoCamera } from "../scene/framing.ts";
 
 export interface BookDisplayHandle {
   /** The rendered image as a 2D canvas (straight alpha), for export or colour picking. */
@@ -123,6 +124,25 @@ function useTexture(url: string): Texture | null {
 const CAMERA_POSITION = new Vector3(-4, 1.5, 10);
 const CAMERA_ZOOM = 400;
 
+/**
+ * The camera both renderers effectively use, expressed around the unscaled
+ * book. The WebGL renderer scales the book by (zoom / dpr) and uses a frustum
+ * of (viewWidth / CAMERA_ZOOM); dividing one by the other gives the visible
+ * extent in book units.
+ */
+function bookCamera(
+  imageWidth: number,
+  imageHeight: number,
+  zoom: number,
+): OrthoCamera {
+  return {
+    position: CAMERA_POSITION,
+    target: new Vector3(0, 0, 0),
+    halfWidth: imageWidth / (2 * CAMERA_ZOOM * zoom),
+    halfHeight: imageHeight / (2 * CAMERA_ZOOM * zoom),
+  };
+}
+
 interface ViewProps {
   scene: Group;
   imageWidth: number;
@@ -178,15 +198,7 @@ function RaytracedView({
   }, [tracer, imageWidth, imageHeight]);
 
   useEffect(() => {
-    // Book units: the WebGL renderer scales the book by (zoom / dpr) and uses
-    // a frustum of (viewWidth / CAMERA_ZOOM); dividing one by the other gives
-    // the visible extent around the unscaled book.
-    tracer?.setCamera({
-      position: CAMERA_POSITION,
-      target: new Vector3(0, 0, 0),
-      halfWidth: imageWidth / (2 * CAMERA_ZOOM * zoom),
-      halfHeight: imageHeight / (2 * CAMERA_ZOOM * zoom),
-    });
+    tracer?.setCamera(bookCamera(imageWidth, imageHeight, zoom));
   }, [tracer, imageWidth, imageHeight, zoom]);
 
   useEffect(() => {
@@ -376,6 +388,20 @@ export default function BookDisplay({
   const viewWidth = imageWidth / dpr;
   const viewHeight = imageHeight / dpr;
 
+  // Transparent space either side of the book, from its projected geometry.
+  const margins = useMemo(
+    () =>
+      scene
+        ? measureBookMargins(
+            scene,
+            bookCamera(imageWidth, imageHeight, zoom),
+            imageWidth,
+            imageHeight,
+          )
+        : null,
+    [scene, imageWidth, imageHeight, zoom],
+  );
+
   const useRaytracer =
     renderer === RendererType.Raytraced && isWebGPUAvailable() && !webgpuFailed;
 
@@ -416,6 +442,12 @@ export default function BookDisplay({
           {(imageWidth / 300).toFixed(2)}" &times;{" "}
           {(imageHeight / 300).toFixed(2)}" @ 300ppi
         </div>
+        {margins ? (
+          <div className="text-xs text-gray-300">
+            Book margin: {Math.round(margins.left)} px left,{" "}
+            {Math.round(margins.right)} px right
+          </div>
+        ) : null}
       </div>
     </div>
   );
