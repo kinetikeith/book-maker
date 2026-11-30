@@ -96,3 +96,35 @@ export function measureBookMargins(
     bottom: (minY + camera.halfHeight) * sy,
   };
 }
+
+export type ShadowMaskMode = "none" | "exponential" | "smoothstep";
+
+/** Must match MASK_EXPONENT in the path tracer shader. */
+const MASK_EXPONENT = 5;
+
+/** Falloff of the shadow edge mask for t in [0, 1] (0 = image edge, 1 = book edge). */
+export function shadowMaskFalloff(t: number, mode: ShadowMaskMode): number {
+  const x = Math.min(1, Math.max(0, t));
+  if (mode === "none") return 1;
+  if (mode === "exponential")
+    return (1 - Math.exp(-MASK_EXPONENT * x)) / (1 - Math.exp(-MASK_EXPONENT));
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Horizontal shadow mask at image column x (pixels): 0 at the left/right
+ * image edges, 1 from the book's edge inwards. Same formula as the shader.
+ */
+export function shadowMaskValue(
+  x: number,
+  width: number,
+  margins: Margins,
+  mode: ShadowMaskMode,
+): number {
+  if (mode === "none") return 1;
+  let m = 1;
+  if (margins.left > 0) m *= shadowMaskFalloff(x / margins.left, mode);
+  if (margins.right > 0)
+    m *= shadowMaskFalloff((width - x) / margins.right, mode);
+  return m;
+}

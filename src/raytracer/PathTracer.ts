@@ -1,6 +1,18 @@
 import { Object3D, Texture, Vector3 } from "three";
 import { buildSceneData, SceneData } from "./sceneData.ts";
-import { cameraBasis, OrthoCamera } from "../scene/framing.ts";
+import {
+  cameraBasis,
+  Margins,
+  measureBookMargins,
+  OrthoCamera,
+  ShadowMaskMode,
+} from "../scene/framing.ts";
+
+const maskModeIndex: Record<ShadowMaskMode, number> = {
+  none: 0,
+  exponential: 1,
+  smoothstep: 2,
+};
 import { displayShader, MAX_TEXTURES, traceShader } from "./shaders.ts";
 
 export type PathTracerCamera = OrthoCamera;
@@ -37,6 +49,11 @@ export interface PathTracerSettings {
   exposure: number;
   /** ACES filmic tone mapping instead of a plain clamp. */
   acesToneMapping: boolean;
+  /**
+   * Softly clips the ground shadow at the left/right image edges with a
+   * gradient spanning each side's transparent margin (image edge -> book).
+   */
+  shadowMask: ShadowMaskMode;
   contrast: number;
 }
 
@@ -58,6 +75,7 @@ export const defaultSettings: PathTracerSettings = {
   // colours, as the WebGL renderer does.
   exposure: 0.85,
   acesToneMapping: false,
+  shadowMask: "smoothstep",
   contrast: 0.1,
 };
 
@@ -132,6 +150,8 @@ export class PathTracer {
   private width = 1;
   private height = 1;
   private camera: PathTracerCamera | null = null;
+  private sceneRoot: Object3D | null = null;
+  private margins: Margins | null = null;
   settings: PathTracerSettings = { ...defaultSettings };
 
   private frame = 0;
@@ -224,6 +244,8 @@ export class PathTracer {
 
   /** Replaces the scene. `root` is flattened to triangles immediately. */
   setScene(root: Object3D) {
+    this.sceneRoot = root;
+    this.margins = null;
     const data = buildSceneData(root, MAX_TEXTURES);
     this.uploadScene(data);
     this.reset();
@@ -231,6 +253,7 @@ export class PathTracer {
 
   setCamera(camera: PathTracerCamera) {
     this.camera = camera;
+    this.margins = null;
     this.reset();
   }
 
@@ -240,6 +263,7 @@ export class PathTracer {
     if (width === this.width && height === this.height && this.accumBuffer)
       return;
     this.width = width;
+    this.margins = null;
     this.samplesPerDispatch = 1;
     this.rowsPerDispatch = 32;
     this.height = height;
@@ -379,6 +403,18 @@ export class PathTracer {
     });
   }
 
+  /** Exact book margins for the current scene, camera and size (cached). */
+  bookMargins(): Margins | null {
+    if (!this.margins && this.sceneRoot && this.camera)
+      this.margins = measureBookMargins(
+        this.sceneRoot,
+        this.camera,
+        this.width,
+        this.height,
+      );
+    return this.margins;
+  }
+
   private writeTraceUniforms(spp: number, rowStart: number, rowEnd: number) {
     const camera = this.camera!;
     const s = this.settings;
@@ -450,6 +486,10 @@ export class PathTracer {
     u32[42] = rowStart;
     u32[43] = rowEnd;
     u32[44] = this.samples === 0 ? 1 : 0;
+    const margins = this.bookMargins();
+    u32[45] = margins ? maskModeIndex[s.shadowMask] : 0;
+    f32[46] = margins?.left ?? 0;
+    f32[47] = margins?.right ?? 0;
     this.device.queue.writeBuffer(this.traceUniforms, 0, buffer);
   }
 

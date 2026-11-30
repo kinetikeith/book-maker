@@ -63,9 +63,9 @@ struct Uniforms {
   rowStart: u32,           // this dispatch covers rows [rowStart, rowEnd)
   rowEnd: u32,
   overwrite: u32,          // 1 on the first pass: replace instead of accumulate
-  pad0: u32,
-  pad1: u32,
-  pad2: u32,
+  maskMode: u32,           // shadow edge mask: 0 none, 1 exponential, 2 smoothstep
+  maskLeft: f32,           // gradient widths in pixels (= book margins)
+  maskRight: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -407,6 +407,30 @@ fn groundShadowAlpha(p: vec3f) -> f32 {
   return clamp(1.0 - 3.0 * light / u.groundParams.z, 0.0, 1.0) * u.groundParams.w;
 }
 
+// Must match shadowMaskFalloff() in src/scene/framing.ts.
+const MASK_EXPONENT = 5.0;
+
+fn maskFalloff(t: f32) -> f32 {
+  let x = clamp(t, 0.0, 1.0);
+  if (u.maskMode == 1u) {
+    return (1.0 - exp(-MASK_EXPONENT * x)) / (1.0 - exp(-MASK_EXPONENT));
+  }
+  return x * x * (3.0 - 2.0 * x);
+}
+
+/**
+ * Flat horizontal mask applied to the ground shadow only: 0 at the left and
+ * right image edges, rising to 1 where the book starts, so the shadow can
+ * never be cut off hard by the image edge.
+ */
+fn shadowMask(x: f32) -> f32 {
+  if (u.maskMode == 0u) { return 1.0; }
+  var m = 1.0;
+  if (u.maskLeft > 0.0) { m *= maskFalloff(x / u.maskLeft); }
+  if (u.maskRight > 0.0) { m *= maskFalloff((f32(u.size.x) - x) / u.maskRight); }
+  return m;
+}
+
 fn tracePath(pixel: vec2f) -> vec4f {
   let ndc = vec2f(
     (pixel.x / f32(u.size.x)) * 2.0 - 1.0,
@@ -423,7 +447,7 @@ fn tracePath(pixel: vec2f) -> vec4f {
   let tg = groundT(ro, rd);
   if (hit.tri == 0xffffffffu) {
     if (tg < INF) {
-      return vec4f(0.0, 0.0, 0.0, groundShadowAlpha(ro + rd * tg));
+      return vec4f(0.0, 0.0, 0.0, groundShadowAlpha(ro + rd * tg) * shadowMask(pixel.x));
     }
     return vec4f(0.0);
   }
