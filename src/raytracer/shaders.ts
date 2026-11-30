@@ -63,8 +63,8 @@ struct Uniforms {
   rowStart: u32,           // this dispatch covers rows [rowStart, rowEnd)
   rowEnd: u32,
   overwrite: u32,          // 1 on the first pass: replace instead of accumulate
-  maskMode: u32,           // shadow edge mask: 0 none, 1 exponential, 2 smoothstep
-  maskLeft: f32,           // gradient widths in pixels (= book margins)
+  pad0: u32,
+  maskLeft: f32,           // shadow edge mask gradient widths in pixels (= book margins; 0 = off)
   maskRight: f32,
 };
 
@@ -410,12 +410,10 @@ fn groundShadowAlpha(p: vec3f) -> f32 {
 // Must match shadowMaskFalloff() in src/scene/framing.ts.
 const MASK_EXPONENT = 5.0;
 
+/** Exponential falloff: 0 at t = 0 (image edge), 1 at t = 1 (book edge). */
 fn maskFalloff(t: f32) -> f32 {
   let x = clamp(t, 0.0, 1.0);
-  if (u.maskMode == 1u) {
-    return (1.0 - exp(-MASK_EXPONENT * x)) / (1.0 - exp(-MASK_EXPONENT));
-  }
-  return x * x * (3.0 - 2.0 * x);
+  return (1.0 - exp(-MASK_EXPONENT * x)) / (1.0 - exp(-MASK_EXPONENT));
 }
 
 /**
@@ -424,7 +422,6 @@ fn maskFalloff(t: f32) -> f32 {
  * never be cut off hard by the image edge.
  */
 fn shadowMask(x: f32) -> f32 {
-  if (u.maskMode == 0u) { return 1.0; }
   var m = 1.0;
   if (u.maskLeft > 0.0) { m *= maskFalloff(x / u.maskLeft); }
   if (u.maskRight > 0.0) { m *= maskFalloff((f32(u.size.x) - x) / u.maskRight); }

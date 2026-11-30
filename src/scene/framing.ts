@@ -97,18 +97,16 @@ export function measureBookMargins(
   };
 }
 
-export type ShadowMaskMode = "none" | "exponential" | "smoothstep";
-
 /** Must match MASK_EXPONENT in the path tracer shader. */
 const MASK_EXPONENT = 5;
 
-/** Falloff of the shadow edge mask for t in [0, 1] (0 = image edge, 1 = book edge). */
-export function shadowMaskFalloff(t: number, mode: ShadowMaskMode): number {
+/**
+ * Exponential falloff of the shadow edge mask for t in [0, 1]
+ * (0 = image edge, 1 = book edge).
+ */
+export function shadowMaskFalloff(t: number): number {
   const x = Math.min(1, Math.max(0, t));
-  if (mode === "none") return 1;
-  if (mode === "exponential")
-    return (1 - Math.exp(-MASK_EXPONENT * x)) / (1 - Math.exp(-MASK_EXPONENT));
-  return x * x * (3 - 2 * x);
+  return (1 - Math.exp(-MASK_EXPONENT * x)) / (1 - Math.exp(-MASK_EXPONENT));
 }
 
 /**
@@ -119,12 +117,9 @@ export function shadowMaskValue(
   x: number,
   width: number,
   margins: Margins,
-  mode: ShadowMaskMode,
 ): number {
-  if (mode === "none") return 1;
   let m = 1;
-  if (margins.left > 0) m *= shadowMaskFalloff(x / margins.left, mode);
-  if (margins.right > 0)
-    m *= shadowMaskFalloff((width - x) / margins.right, mode);
+  if (margins.left > 0) m *= shadowMaskFalloff(x / margins.left);
+  if (margins.right > 0) m *= shadowMaskFalloff((width - x) / margins.right);
   return m;
 }

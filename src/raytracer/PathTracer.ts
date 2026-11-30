@@ -5,14 +5,8 @@ import {
   Margins,
   measureBookMargins,
   OrthoCamera,
-  ShadowMaskMode,
 } from "../scene/framing.ts";
 
-const maskModeIndex: Record<ShadowMaskMode, number> = {
-  none: 0,
-  exponential: 1,
-  smoothstep: 2,
-};
 import { displayShader, MAX_TEXTURES, traceShader } from "./shaders.ts";
 
 export type PathTracerCamera = OrthoCamera;
@@ -49,11 +43,6 @@ export interface PathTracerSettings {
   exposure: number;
   /** ACES filmic tone mapping instead of a plain clamp. */
   acesToneMapping: boolean;
-  /**
-   * Softly clips the ground shadow at the left/right image edges with a
-   * gradient spanning each side's transparent margin (image edge -> book).
-   */
-  shadowMask: ShadowMaskMode;
   contrast: number;
 }
 
@@ -75,7 +64,6 @@ export const defaultSettings: PathTracerSettings = {
   // colours, as the WebGL renderer does.
   exposure: 0.85,
   acesToneMapping: false,
-  shadowMask: "smoothstep",
   contrast: 0.1,
 };
 
@@ -487,7 +475,7 @@ export class PathTracer {
     u32[43] = rowEnd;
     u32[44] = this.samples === 0 ? 1 : 0;
     const margins = this.bookMargins();
-    u32[45] = margins ? maskModeIndex[s.shadowMask] : 0;
+    // Ground shadow fades out exponentially across each side margin.
     f32[46] = margins?.left ?? 0;
     f32[47] = margins?.right ?? 0;
     this.device.queue.writeBuffer(this.traceUniforms, 0, buffer);
