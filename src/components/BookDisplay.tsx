@@ -25,7 +25,7 @@ import {
   useState,
 } from "react";
 import { BookType, RendererType, ScalingMode } from "../enums.ts";
-import { lightPositions } from "../scene/lighting.ts";
+import { lightPositions, shadowSpreadForRadius } from "../scene/lighting.ts";
 import {
   aspectOf,
   BookAssets,
@@ -140,6 +140,9 @@ interface ViewProps {
   /** Key light and ground-shadow light positions, in book units. */
   keyLight: Vector3;
   shadowLight: Vector3;
+  /** Ray-traced key light radius and rasterized RandomizedLight radius. */
+  lightRadius: number;
+  rasterLightRadius: number;
 }
 
 function RaytracedView({
@@ -153,6 +156,7 @@ function RaytracedView({
   onFallback,
   keyLight,
   shadowLight,
+  lightRadius,
 }: ViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [tracer, setTracer] = useState<PathTracer | null>(null);
@@ -198,8 +202,10 @@ function RaytracedView({
     tracer?.updateSettings({
       keyLightPosition: keyLight,
       shadowLightPosition: shadowLight,
+      keyLightRadius: lightRadius,
+      shadowLightSpread: shadowSpreadForRadius(lightRadius),
     });
-  }, [tracer, keyLight, shadowLight]);
+  }, [tracer, keyLight, shadowLight, lightRadius]);
 
   useImperativeHandle(
     handleRef,
@@ -240,6 +246,7 @@ function RasterizedView({
   handleRef,
   keyLight,
   shadowLight,
+  rasterLightRadius,
 }: ViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -301,7 +308,7 @@ function RasterizedView({
           <shadowMaterial transparent opacity={0} />
         </mesh>
         <AccumulativeShadows
-          key={`${scene.uuid}:${shadowLight.toArray().join(",")}`}
+          key={`${scene.uuid}:${shadowLight.toArray().join(",")}:${rasterLightRadius}`}
           position={[0, -0.5, 0]}
           temporal
           frames={100}
@@ -309,7 +316,7 @@ function RasterizedView({
           opacity={1.0}
         >
           <RandomizedLight
-            radius={35}
+            radius={rasterLightRadius}
             position={shadowLight.toArray()}
             bias={0.001}
           />
@@ -330,6 +337,9 @@ export default function BookDisplay({
   renderer,
   lightAzimuth,
   lightElevation,
+  lightRadius,
+  rasterLightRadius,
+  onWebGPUFallback,
   ref,
 }: {
   coverUrl: string;
@@ -343,6 +353,10 @@ export default function BookDisplay({
   /** Key light direction in degrees; see src/scene/lighting.ts. */
   lightAzimuth: number;
   lightElevation: number;
+  lightRadius: number;
+  rasterLightRadius: number;
+  /** Called if the ray tracer can't run, after switching to WebGL. */
+  onWebGPUFallback?: () => void;
   ref?: Ref<BookDisplayHandle>;
 }) {
   const assets = useBookAssets();
@@ -353,7 +367,15 @@ export default function BookDisplay({
     () => lightPositions(lightAzimuth, lightElevation),
     [lightAzimuth, lightElevation],
   );
-  const onFallback = useMemo(() => () => setWebgpuFailed(true), []);
+  const fallbackRef = useRef(onWebGPUFallback);
+  fallbackRef.current = onWebGPUFallback;
+  const onFallback = useMemo(
+    () => () => {
+      setWebgpuFailed(true);
+      fallbackRef.current?.();
+    },
+    [],
+  );
 
   const scene = useMemo(() => {
     if (!assets || !coverMap || !spineMap) return null;
@@ -421,6 +443,8 @@ export default function BookDisplay({
         onFallback,
         keyLight,
         shadowLight,
+        lightRadius,
+        rasterLightRadius,
       }
     : null;
 

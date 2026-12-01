@@ -5,8 +5,14 @@ import { isWebGPUAvailable } from "./raytracer/PathTracer.ts";
 import LightingDiagram from "./components/LightingDiagram";
 import {
   DEFAULT_LIGHT_ANGLES,
+  DEFAULT_LIGHT_RADIUS,
+  DEFAULT_RASTER_LIGHT_RADIUS,
   MAX_ELEVATION,
+  MAX_LIGHT_RADIUS,
+  MAX_RASTER_LIGHT_RADIUS,
   MIN_ELEVATION,
+  MIN_LIGHT_RADIUS,
+  MIN_RASTER_LIGHT_RADIUS,
   toSpherical,
 } from "./scene/lighting.ts";
 import { CAMERA_POSITION } from "./scene/framing.ts";
@@ -154,6 +160,10 @@ export default function App() {
   const [spineWidth, setSpineWidth] = useState<number>(0.25);
   const [lightAzimuth, setLightAzimuth] = useState(
     DEFAULT_LIGHT_ANGLES.azimuth,
+  );
+  const [lightRadius, setLightRadius] = useState(DEFAULT_LIGHT_RADIUS);
+  const [rasterLightRadius, setRasterLightRadius] = useState(
+    DEFAULT_RASTER_LIGHT_RADIUS,
   );
   const [lightElevation, setLightElevation] = useState(
     DEFAULT_LIGHT_ANGLES.elevation,
@@ -549,6 +559,8 @@ export default function App() {
               onClick={() => {
                 setLightAzimuth(DEFAULT_LIGHT_ANGLES.azimuth);
                 setLightElevation(DEFAULT_LIGHT_ANGLES.elevation);
+                setLightRadius(DEFAULT_LIGHT_RADIUS);
+                setRasterLightRadius(DEFAULT_RASTER_LIGHT_RADIUS);
               }}
               className="text-xs text-blue-400 hover:text-blue-300"
             >
@@ -580,6 +592,47 @@ export default function App() {
           <div className="flex justify-between text-[10px] text-gray-500">
             <span>Low</span>
             <span>Overhead</span>
+          </div>
+          {renderer === RendererType.Raytraced && isWebGPUAvailable() ? (
+            <>
+              <div className="flex justify-between text-xs text-gray-400 pt-2">
+                <span>Light radius</span>
+                <span>{lightRadius.toFixed(1)}</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Light radius (ray traced)"
+                min={MIN_LIGHT_RADIUS}
+                max={MAX_LIGHT_RADIUS}
+                step={0.1}
+                value={lightRadius}
+                onChange={(event) => setLightRadius(Number(event.target.value))}
+                className="w-full accent-yellow-400"
+              />
+            </>
+          ) : (
+            <>
+              <div className="flex justify-between text-xs text-gray-400 pt-2">
+                <span>Light radius</span>
+                <span>{rasterLightRadius}</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Light radius (rasterized)"
+                min={MIN_RASTER_LIGHT_RADIUS}
+                max={MAX_RASTER_LIGHT_RADIUS}
+                step={1}
+                value={rasterLightRadius}
+                onChange={(event) =>
+                  setRasterLightRadius(Number(event.target.value))
+                }
+                className="w-full accent-yellow-400"
+              />
+            </>
+          )}
+          <div className="flex justify-between text-[10px] text-gray-500">
+            <span>Hard shadows</span>
+            <span>Soft shadows</span>
           </div>
         </Field>
         {isWebGPUAvailable() ? (
@@ -633,6 +686,9 @@ export default function App() {
           renderer={renderer}
           lightAzimuth={lightAzimuth}
           lightElevation={lightElevation}
+          lightRadius={lightRadius}
+          rasterLightRadius={rasterLightRadius}
+          onWebGPUFallback={() => setRenderer(RendererType.Rasterized)}
           ref={displayRef}
         />
       </main>

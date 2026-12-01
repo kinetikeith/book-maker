@@ -1,9 +1,18 @@
 import { Object3D, Texture, Vector3 } from "three";
 import { buildSceneData, SceneData } from "./sceneData.ts";
 import {
+  DEFAULT_LIGHT_ANGLES,
+  DEFAULT_LIGHT_RADIUS,
   DEFAULT_SHADOW_LIGHT,
+  DEFAULT_SHADOW_SPREAD,
+  lightPositions,
   unoccludedGroundLight,
 } from "../scene/lighting.ts";
+
+const defaultLights = lightPositions(
+  DEFAULT_LIGHT_ANGLES.azimuth,
+  DEFAULT_LIGHT_ANGLES.elevation,
+);
 import {
   cameraBasis,
   Margins,
@@ -78,11 +87,11 @@ export interface PathTracerSettings {
 }
 
 export const defaultSettings: PathTracerSettings = {
-  keyLightPosition: new Vector3(-9, 25, 10),
+  keyLightPosition: defaultLights.key,
   keyLightIntensity: 7300,
-  keyLightRadius: 1.5,
-  shadowLightPosition: new Vector3(5, 25, 5),
-  shadowLightSpread: 35,
+  keyLightRadius: DEFAULT_LIGHT_RADIUS,
+  shadowLightPosition: defaultLights.shadow,
+  shadowLightSpread: DEFAULT_SHADOW_SPREAD,
   environment: [0.12, 0.12, 0.12],
   groundHeight: -0.5,
   groundAlbedo: 0.1,
@@ -466,8 +475,8 @@ export class PathTracer {
   private shadowNormCache: { key: string; value: number } | null = null;
 
   /**
-   * Ratio of the unoccluded ground light for the default shadow light to
-   * that for the current one (1 at the default lighting); see
+   * Ratio of the unoccluded ground light for the original shadow light rig
+   * to that for the current one (1 at the default lighting); see
    * groundShadowAlpha() in the shader.
    */
   private shadowNormalisation(): number {
@@ -478,9 +487,12 @@ export class PathTracer {
       s.groundShadowAmbient,
     ].join(",");
     if (this.shadowNormCache?.key !== key) {
+      // Calibrated against the original rig (default position and size),
+      // so open ground gets the same light whatever the light's angle or
+      // radius.
       const reference = unoccludedGroundLight(
         DEFAULT_SHADOW_LIGHT,
-        s.shadowLightSpread,
+        DEFAULT_SHADOW_SPREAD,
         s.groundShadowAmbient,
       );
       const current = unoccludedGroundLight(

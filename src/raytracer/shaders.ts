@@ -371,7 +371,7 @@ fn groundRadiance(p: vec3f) -> vec3f {
   return u.groundParams.x * (direct + u.environment.rgb);
 }
 
-const SHADOW_RAYS = 16u;
+const SHADOW_RAYS = 32u;
 
 /**
  * Shadow-catcher alpha for a ground point, reproducing drei's

@@ -11,10 +11,33 @@ import { Vector3 } from "three";
 
 /** Key light that lights the book (the original WebGL point light). */
 export const DEFAULT_KEY_LIGHT = new Vector3(-9, 25, 10);
-/** Centre of the ground-shadow light rig (drei RandomizedLight position). */
+/**
+ * The original ground-shadow light rig position (drei RandomizedLight). The
+ * rig now follows the key light's direction; this position is kept as the
+ * reference for its distance and for the ground shadow's calibration.
+ */
 export const DEFAULT_SHADOW_LIGHT = new Vector3(5, 25, 5);
 
 export const MIN_ELEVATION = 5;
+
+/**
+ * Light size. Ray tracing: radius of the spherical key light, in book units
+ * (the book is 1 tall; the light is ~28 away). The ground-shadow rig's
+ * spread scales with it, so a bigger light also softens the cast shadow.
+ * Rasterized: drei RandomizedLight radius (its shadow-softness spread).
+ */
+export const DEFAULT_LIGHT_RADIUS = 1.5;
+export const MIN_LIGHT_RADIUS = 0.1;
+export const MAX_LIGHT_RADIUS = 6;
+export const DEFAULT_SHADOW_SPREAD = 35;
+export const DEFAULT_RASTER_LIGHT_RADIUS = 35;
+export const MIN_RASTER_LIGHT_RADIUS = 1;
+export const MAX_RASTER_LIGHT_RADIUS = 80;
+
+/** Ground-shadow rig spread for a given ray-traced key light radius. */
+export function shadowSpreadForRadius(radius: number): number {
+  return (DEFAULT_SHADOW_SPREAD * radius) / DEFAULT_LIGHT_RADIUS;
+}
 export const MAX_ELEVATION = 90;
 
 const RAD = Math.PI / 180;
@@ -61,10 +84,9 @@ export function wrapDegrees(angle: number): number {
 
 /**
  * Positions of the key light and the ground-shadow light for the chosen key
- * light angles. The key light keeps its original distance (so the book's
- * brightness is unchanged); the shadow light is turned by the same azimuth
- * and tilted by the same elevation change, so the cast shadow follows the
- * light. At the default angles both are exactly the original positions.
+ * light angles. Both point in the same direction; each keeps its original
+ * distance (so the book's brightness is unchanged). At the default angles
+ * the key light is exactly at its original position.
  */
 export function lightPositions(azimuth: number, elevation: number) {
   const clampedElevation = Math.min(
@@ -76,15 +98,11 @@ export function lightPositions(azimuth: number, elevation: number) {
     elevation: clampedElevation,
     distance: keyDefault.distance,
   });
+  // The shadow light points the same way as the key light, so the cast
+  // shadow falls directly away from it.
   const shadow = fromSpherical({
-    azimuth: shadowDefault.azimuth + (azimuth - keyDefault.azimuth),
-    elevation: Math.min(
-      89.9,
-      Math.max(
-        MIN_ELEVATION,
-        shadowDefault.elevation + (clampedElevation - keyDefault.elevation),
-      ),
-    ),
+    azimuth,
+    elevation: Math.min(89.9, clampedElevation),
     distance: shadowDefault.distance,
   });
   return { key, shadow };
