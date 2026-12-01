@@ -55,6 +55,14 @@ export interface PathTracerSettings {
    * full strength. It changes only the book's colour, never the ground shadow.
    */
   innerShadowRadius: number;
+  /**
+   * Glossy reflection of the book in the ground. Roughness uses Blender's
+   * convention (GGX alpha = roughness^2); strength scales the Fresnel-weighted
+   * reflection (1 = physically based for a dielectric of the given IOR).
+   */
+  groundReflectionRoughness: number;
+  groundReflectionStrength: number;
+  groundReflectionIor: number;
   innerShadowOpacity: number;
   contrast: number;
 }
@@ -78,6 +86,9 @@ export const defaultSettings: PathTracerSettings = {
   exposure: 0.85,
   acesToneMapping: false,
   innerShadowRadius: 0.006,
+  groundReflectionRoughness: 0.1,
+  groundReflectionStrength: 1,
+  groundReflectionIor: 1.5,
   innerShadowOpacity: 0.15,
   contrast: 0.1,
 };
@@ -256,7 +267,7 @@ export class PathTracer {
     );
 
     this.traceUniforms = device.createBuffer({
-      size: 192,
+      size: 208,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.displayUniforms = device.createBuffer({
@@ -463,7 +474,7 @@ export class PathTracer {
     const radiance =
       s.keyLightIntensity / (Math.PI * s.keyLightRadius * s.keyLightRadius);
 
-    const buffer = new ArrayBuffer(192);
+    const buffer = new ArrayBuffer(208);
     const f32 = new Float32Array(buffer);
     const u32 = new Uint32Array(buffer);
     f32.set([origin.x, origin.y, origin.z, 0], 0);
@@ -528,6 +539,16 @@ export class PathTracer {
     // Ground shadow fades out exponentially across each side margin.
     f32[46] = margins?.left ?? 0;
     f32[47] = margins?.right ?? 0;
+    const f0 = ((s.groundReflectionIor - 1) / (s.groundReflectionIor + 1)) ** 2;
+    f32.set(
+      [
+        s.groundReflectionRoughness,
+        s.groundReflectionStrength,
+        margins?.bottom ?? 0,
+        f0,
+      ],
+      48,
+    );
     this.device.queue.writeBuffer(this.traceUniforms, 0, buffer);
   }
 

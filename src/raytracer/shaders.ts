@@ -66,6 +66,7 @@ struct Uniforms {
   pad0: u32,
   maskLeft: f32,           // shadow edge mask gradient widths in pixels (= book margins; 0 = off)
   maskRight: f32,
+  reflection: vec4f,       // x: ground roughness, y: strength, z: bottom margin (px), w: F0
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -428,26 +429,13 @@ fn shadowMask(x: f32) -> f32 {
   return m;
 }
 
-fn tracePath(pixel: vec2f) -> vec4f {
-  let ndc = vec2f(
-    (pixel.x / f32(u.size.x)) * 2.0 - 1.0,
-    1.0 - (pixel.y / f32(u.size.y)) * 2.0,
-  );
-  var ro = u.camOrigin.xyz + u.camRight.xyz * ndc.x + u.camUp.xyz * ndc.y;
-  var rd = u.camForward.xyz;
-
+/** Full path-traced radiance leaving a book hit back along -rd. */
+fn shadeFromHit(roIn: vec3f, rdIn: vec3f, hitIn: Hit) -> vec3f {
+  var ro = roIn;
+  var rd = rdIn;
+  var hit = hitIn;
   var radiance = vec3f(0.0);
   var throughput = vec3f(1.0);
-
-  // Primary ray: decides coverage (alpha).
-  var hit = traceScene(ro, rd, INF, false);
-  let tg = groundT(ro, rd);
-  if (hit.tri == 0xffffffffu) {
-    if (tg < INF) {
-      return vec4f(0.0, 0.0, 0.0, groundShadowAlpha(ro + rd * tg) * shadowMask(pixel.x));
-    }
-    return vec4f(0.0);
-  }
 
   for (var bounce = 0u; bounce <= u.maxBounces; bounce++) {
     let sp = shadePoint(ro, rd, hit);
@@ -486,7 +474,68 @@ fn tracePath(pixel: vec2f) -> vec4f {
   // Clamp rare fireflies from the small, bright key light.
   let peak = max(radiance.r, max(radiance.g, radiance.b));
   if (peak > 64.0) { radiance *= 64.0 / peak; }
-  return vec4f(radiance, 1.0);
+  return radiance;
+}
+
+/**
+ * Glossy reflection of the book in the ground, as a premultiplied layer:
+ * rgb = reflected radiance * weight, a = weight. Rays that miss the book
+ * see the (transparent) background and contribute nothing. GGX with
+ * alpha = roughness^2 (Blender's convention), dielectric Fresnel.
+ */
+fn groundReflection(p: vec3f, v: vec3f) -> vec4f {
+  let n = vec3f(0.0, 1.0, 0.0);
+  let roughness = max(u.reflection.x, 0.02);
+  let a2 = roughness * roughness * roughness * roughness;
+  let r = rand2();
+  let cosTheta = sqrt((1.0 - r.x) / (1.0 + (a2 - 1.0) * r.x));
+  let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+  let phi = 2.0 * PI * r.y;
+  let h = normalize(basis(n) * vec3f(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta));
+  let l = reflect(-v, h);
+  let nl = l.y;
+  let nv = max(v.y, 1e-4);
+  if (nl <= 0.0) { return vec4f(0.0); }
+  let hit = traceScene(p + n * EPS, l, INF, false);
+  if (hit.tri == 0xffffffffu) { return vec4f(0.0); }
+  // BRDF * cos / pdf for half-vector sampling = F * G2 * (v.h) / (n.v * n.h),
+  // with G2 = 4 (n.v)(n.l) V.
+  let vh = max(dot(v, h), 1e-4);
+  let nh = max(h.y, 1e-4);
+  let f = fresnelSchlick(vh, vec3f(u.reflection.w)).x;
+  let weight = clamp(f * 4.0 * nl * smithV(nv, nl, a2) * vh / nh, 0.0, 1.0) * u.reflection.y;
+  return vec4f(shadeFromHit(p + n * EPS, l, hit) * weight, weight);
+}
+
+fn tracePath(pixel: vec2f) -> vec4f {
+  let ndc = vec2f(
+    (pixel.x / f32(u.size.x)) * 2.0 - 1.0,
+    1.0 - (pixel.y / f32(u.size.y)) * 2.0,
+  );
+  let ro = u.camOrigin.xyz + u.camRight.xyz * ndc.x + u.camUp.xyz * ndc.y;
+  let rd = u.camForward.xyz;
+
+  // Primary ray: decides coverage (alpha).
+  let hit = traceScene(ro, rd, INF, false);
+  if (hit.tri != 0xffffffffu) {
+    return vec4f(shadeFromHit(ro, rd, hit), 1.0);
+  }
+  let tg = groundT(ro, rd);
+  if (tg >= INF) { return vec4f(0.0); }
+
+  // Transparent ground: soft cast shadow (black) under a glossy reflection.
+  let p = ro + rd * tg;
+  let edge = shadowMask(pixel.x);
+  let shadow = groundShadowAlpha(p) * edge;
+  var reflection = vec4f(0.0);
+  if (u.reflection.y > 0.0) {
+    var fade = edge;
+    // Also fade out towards the bottom edge so the mirrored book is never
+    // cut off hard by the image border.
+    if (u.reflection.z > 0.0) { fade *= maskFalloff((f32(u.size.y) - pixel.y) / u.reflection.z); }
+    if (fade > 0.0) { reflection = groundReflection(p, -rd) * fade; }
+  }
+  return vec4f(reflection.rgb, reflection.a + shadow * (1.0 - reflection.a));
 }
 
 @compute @workgroup_size(8, 8)
@@ -559,8 +608,8 @@ struct DisplayUniforms {
 
 @group(0) @binding(0) var<uniform> d: DisplayUniforms;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
-// Blurred "outside the book" mask (see blurShader): ~0 deep inside the
-// book's silhouette, ~0.5 on its edge.
+// Blurred "outside the book" mask times book coverage (see blurShader):
+// ~0 deep inside the book's silhouette, ~0.5 on its edge, 0 outside it.
 @group(0) @binding(2) var<storage, read> innerShadow: array<f32>;
 
 @vertex
@@ -667,6 +716,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     sum += w * sampleOutside(x, y);
     weight += w;
   }
-  dst[gid.y * b.size.x + gid.x] = sum / weight;
+  let index = gid.y * b.size.x + gid.x;
+  if (b.horizontal == 1u) {
+    dst[index] = sum / weight;
+  } else {
+    // dst still holds the book coverage: keep the inner shadow inside the
+    // silhouette so it never darkens the ground reflection.
+    dst[index] = (sum / weight) * dst[index];
+  }
 }
 `;
