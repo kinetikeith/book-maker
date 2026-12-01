@@ -6,6 +6,7 @@ import {
   SRGBColorSpace,
   Texture,
   TextureLoader,
+  Vector3,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { AccumulativeShadows, RandomizedLight } from "@react-three/drei";
@@ -24,6 +25,7 @@ import {
   useState,
 } from "react";
 import { BookType, RendererType, ScalingMode } from "../enums.ts";
+import { lightPositions } from "../scene/lighting.ts";
 import {
   aspectOf,
   BookAssets,
@@ -135,6 +137,9 @@ interface ViewProps {
   zoom: number;
   handleRef: Ref<BookDisplayHandle>;
   onFallback?: () => void;
+  /** Key light and ground-shadow light positions, in book units. */
+  keyLight: Vector3;
+  shadowLight: Vector3;
 }
 
 function RaytracedView({
@@ -146,6 +151,8 @@ function RaytracedView({
   zoom,
   handleRef,
   onFallback,
+  keyLight,
+  shadowLight,
 }: ViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [tracer, setTracer] = useState<PathTracer | null>(null);
@@ -187,6 +194,13 @@ function RaytracedView({
     tracer?.setScene(scene);
   }, [tracer, scene]);
 
+  useEffect(() => {
+    tracer?.updateSettings({
+      keyLightPosition: keyLight,
+      shadowLightPosition: shadowLight,
+    });
+  }, [tracer, keyLight, shadowLight]);
+
   useImperativeHandle(
     handleRef,
     () => ({
@@ -219,7 +233,14 @@ function RaytracedView({
   );
 }
 
-function RasterizedView({ scene, dpr, zoom, handleRef }: ViewProps) {
+function RasterizedView({
+  scene,
+  dpr,
+  zoom,
+  handleRef,
+  keyLight,
+  shadowLight,
+}: ViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useImperativeHandle(
@@ -254,7 +275,7 @@ function RasterizedView({ scene, dpr, zoom, handleRef }: ViewProps) {
     >
       <pointLight
         color={0xffffff}
-        position={[-9, 25, 10]}
+        position={keyLight.toArray()}
         intensity={7300.0}
         distance={0}
       />
@@ -280,14 +301,18 @@ function RasterizedView({ scene, dpr, zoom, handleRef }: ViewProps) {
           <shadowMaterial transparent opacity={0} />
         </mesh>
         <AccumulativeShadows
-          key={scene.uuid}
+          key={`${scene.uuid}:${shadowLight.toArray().join(",")}`}
           position={[0, -0.5, 0]}
           temporal
           frames={100}
           alphaTest={0.99}
           opacity={1.0}
         >
-          <RandomizedLight radius={35} position={[5, 25, 5]} bias={0.001} />
+          <RandomizedLight
+            radius={35}
+            position={shadowLight.toArray()}
+            bias={0.001}
+          />
         </AccumulativeShadows>
       </group>
     </Canvas>
@@ -303,6 +328,8 @@ export default function BookDisplay({
   scalingMode,
   size,
   renderer,
+  lightAzimuth,
+  lightElevation,
   ref,
 }: {
   coverUrl: string;
@@ -313,12 +340,19 @@ export default function BookDisplay({
   scalingMode: ScalingMode;
   size: number;
   renderer: RendererType;
+  /** Key light direction in degrees; see src/scene/lighting.ts. */
+  lightAzimuth: number;
+  lightElevation: number;
   ref?: Ref<BookDisplayHandle>;
 }) {
   const assets = useBookAssets();
   const coverMap = useTexture(coverUrl);
   const spineMap = useTexture(spineUrl);
   const [webgpuFailed, setWebgpuFailed] = useState(false);
+  const { key: keyLight, shadow: shadowLight } = useMemo(
+    () => lightPositions(lightAzimuth, lightElevation),
+    [lightAzimuth, lightElevation],
+  );
   const onFallback = useMemo(() => () => setWebgpuFailed(true), []);
 
   const scene = useMemo(() => {
@@ -385,6 +419,8 @@ export default function BookDisplay({
         zoom,
         handleRef: ref ?? null,
         onFallback,
+        keyLight,
+        shadowLight,
       }
     : null;
 

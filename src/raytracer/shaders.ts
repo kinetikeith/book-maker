@@ -67,6 +67,7 @@ struct Uniforms {
   maskLeft: f32,           // shadow edge mask gradient widths in pixels (= book margins; 0 = off)
   maskRight: f32,
   reflection: vec4f,       // x: ground roughness, y: strength, z: bottom margin (px), w: F0
+  shadowNorm: vec4f,       // x: scale making open ground receive the same light at any light angle
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -404,7 +405,9 @@ fn groundShadowAlpha(p: vec3f) -> f32 {
       light += dir.y;
     }
   }
-  light /= f32(SHADOW_RAYS);
+  // Normalise so unoccluded ground always gets the default amount of light;
+  // otherwise lowering the light would darken the whole ground plane.
+  light *= u.shadowNorm.x / f32(SHADOW_RAYS);
   return clamp(1.0 - 3.0 * light / u.groundParams.z, 0.0, 1.0) * u.groundParams.w;
 }
 

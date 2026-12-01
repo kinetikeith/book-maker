@@ -1,6 +1,10 @@
 import { Object3D, Texture, Vector3 } from "three";
 import { buildSceneData, SceneData } from "./sceneData.ts";
 import {
+  DEFAULT_SHADOW_LIGHT,
+  unoccludedGroundLight,
+} from "../scene/lighting.ts";
+import {
   cameraBasis,
   Margins,
   measureBookMargins,
@@ -274,7 +278,7 @@ export class PathTracer {
     );
 
     this.traceUniforms = device.createBuffer({
-      size: 208,
+      size: 224,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.displayUniforms = device.createBuffer({
@@ -459,6 +463,39 @@ export class PathTracer {
     });
   }
 
+  private shadowNormCache: { key: string; value: number } | null = null;
+
+  /**
+   * Ratio of the unoccluded ground light for the default shadow light to
+   * that for the current one (1 at the default lighting); see
+   * groundShadowAlpha() in the shader.
+   */
+  private shadowNormalisation(): number {
+    const s = this.settings;
+    const key = [
+      ...s.shadowLightPosition.toArray(),
+      s.shadowLightSpread,
+      s.groundShadowAmbient,
+    ].join(",");
+    if (this.shadowNormCache?.key !== key) {
+      const reference = unoccludedGroundLight(
+        DEFAULT_SHADOW_LIGHT,
+        s.shadowLightSpread,
+        s.groundShadowAmbient,
+      );
+      const current = unoccludedGroundLight(
+        s.shadowLightPosition,
+        s.shadowLightSpread,
+        s.groundShadowAmbient,
+      );
+      this.shadowNormCache = {
+        key,
+        value: current > 1e-6 ? reference / current : 1,
+      };
+    }
+    return this.shadowNormCache.value;
+  }
+
   /** Exact book margins for the current scene, camera and size (cached). */
   bookMargins(): Margins | null {
     if (!this.margins && this.sceneRoot && this.camera)
@@ -481,7 +518,7 @@ export class PathTracer {
     const radiance =
       s.keyLightIntensity / (Math.PI * s.keyLightRadius * s.keyLightRadius);
 
-    const buffer = new ArrayBuffer(208);
+    const buffer = new ArrayBuffer(224);
     const f32 = new Float32Array(buffer);
     const u32 = new Uint32Array(buffer);
     f32.set([origin.x, origin.y, origin.z, 0], 0);
@@ -558,6 +595,7 @@ export class PathTracer {
       ],
       48,
     );
+    f32[52] = this.shadowNormalisation();
     this.device.queue.writeBuffer(this.traceUniforms, 0, buffer);
   }
 

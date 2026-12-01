@@ -2,6 +2,14 @@ import { useDropzone } from "react-dropzone";
 import BookDisplay, { BookDisplayHandle } from "./components/BookDisplay";
 import { BookType, RendererType, ScalingMode } from "./enums.ts";
 import { isWebGPUAvailable } from "./raytracer/PathTracer.ts";
+import LightingDiagram from "./components/LightingDiagram";
+import {
+  DEFAULT_LIGHT_ANGLES,
+  MAX_ELEVATION,
+  MIN_ELEVATION,
+  toSpherical,
+} from "./scene/lighting.ts";
+import { CAMERA_POSITION } from "./scene/framing.ts";
 import {
   ChangeEvent,
   ClipboardEvent,
@@ -64,6 +72,25 @@ async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+/** Width / height of an image, once it has loaded (null before). */
+function useImageAspect(url: string): number | null {
+  const [aspect, setAspect] = useState<number | null>(null);
+  useEffect(() => {
+    let active = true;
+    const image = new Image();
+    image.onload = () => {
+      if (active) setAspect(image.naturalWidth / image.naturalHeight);
+    };
+    image.src = url;
+    return () => {
+      active = false;
+    };
+  }, [url]);
+  return aspect;
+}
+
+const cameraAzimuth = toSpherical(CAMERA_POSITION).azimuth;
+
 const defaultCover = "template-cover.png";
 const defaultSpine = "template-spine.png";
 
@@ -125,6 +152,21 @@ export default function App() {
   const [size, setSize] = useState<number>(1200);
   const [unit, setUnit] = useState<Units>(Units.Pixel);
   const [spineWidth, setSpineWidth] = useState<number>(0.25);
+  const [lightAzimuth, setLightAzimuth] = useState(
+    DEFAULT_LIGHT_ANGLES.azimuth,
+  );
+  const [lightElevation, setLightElevation] = useState(
+    DEFAULT_LIGHT_ANGLES.elevation,
+  );
+  const coverAspect = useImageAspect(coverUrl) ?? 2 / 3;
+  const spineAspect = useImageAspect(spineUrl) ?? 0.17;
+  // Book footprint seen from above, in the same units as the 3D scene.
+  const bookDepth =
+    bookType === BookType.Saddlestitch
+      ? 0.0375
+      : bookType === BookType.SpiralBound
+        ? spineWidth || 0.25
+        : spineAspect;
 
   let sizeInUnits = size.toFixed(0);
   if (unit !== Units.Pixel)
@@ -295,7 +337,7 @@ export default function App() {
       tabIndex={0}
       className="flex items-center justify-center w-screen h-screen p-8 pb-20"
     >
-      <section className="fixed right-4 top-4 flex flex-col items-stetch space-y-4 bg-gray-900 p-4 rounded-xl w-80">
+      <section className="fixed right-4 top-4 flex flex-col items-stetch space-y-4 bg-gray-900 p-4 rounded-xl w-80 max-h-[calc(100vh-2rem)] overflow-y-auto">
         <Field>
           <Label className="block mb-2 text-sm font-medium text-white">
             Book Type
@@ -497,6 +539,49 @@ export default function App() {
             </div>
           </div>
         </Field>
+        <Field className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <Label className="block text-sm font-medium text-white">
+              Lighting
+            </Label>
+            <button
+              type="button"
+              onClick={() => {
+                setLightAzimuth(DEFAULT_LIGHT_ANGLES.azimuth);
+                setLightElevation(DEFAULT_LIGHT_ANGLES.elevation);
+              }}
+              className="text-xs text-blue-400 hover:text-blue-300"
+            >
+              Reset
+            </button>
+          </div>
+          <LightingDiagram
+            azimuth={lightAzimuth}
+            elevation={lightElevation}
+            cameraAzimuth={cameraAzimuth}
+            bookWidth={coverAspect}
+            bookDepth={bookDepth}
+            onAzimuthChange={setLightAzimuth}
+          />
+          <div className="flex justify-between text-xs text-gray-400">
+            <span>Direction {Math.round(lightAzimuth)}&deg;</span>
+            <span>Elevation {Math.round(lightElevation)}&deg;</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Light elevation"
+            min={MIN_ELEVATION}
+            max={MAX_ELEVATION}
+            step={1}
+            value={Math.round(lightElevation)}
+            onChange={(event) => setLightElevation(Number(event.target.value))}
+            className="w-full accent-yellow-400"
+          />
+          <div className="flex justify-between text-[10px] text-gray-500">
+            <span>Low</span>
+            <span>Overhead</span>
+          </div>
+        </Field>
         {isWebGPUAvailable() ? (
           <Field>
             <Label className="block mb-2 text-sm font-medium text-white">
@@ -546,6 +631,8 @@ export default function App() {
           spineWidth={spineWidth}
           size={size}
           renderer={renderer}
+          lightAzimuth={lightAzimuth}
+          lightElevation={lightElevation}
           ref={displayRef}
         />
       </main>
