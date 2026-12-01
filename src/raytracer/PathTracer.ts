@@ -89,7 +89,10 @@ export interface PathTracerSettings {
 
 export const defaultSettings: PathTracerSettings = {
   keyLightPosition: defaultLights.key,
-  keyLightIntensity: 7300,
+  // Calibrated so that, at the default lighting (azimuth -9, elevation 72,
+  // radius 0.45), the brightest surface of a white perfect-bound or
+  // spiral-bound book (the top of the pages) stays just below clipping.
+  keyLightIntensity: 6000,
   keyLightRadius: DEFAULT_LIGHT_RADIUS,
   shadowLightPosition: defaultLights.shadow,
   shadowLightSpread: shadowSpreadForRadius(DEFAULT_LIGHT_RADIUS),
