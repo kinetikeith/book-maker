@@ -6,6 +6,7 @@ import {
   DEFAULT_SHADOW_LIGHT,
   DEFAULT_SHADOW_SPREAD,
   lightPositions,
+  shadowSpreadForRadius,
   unoccludedGroundLight,
 } from "../scene/lighting.ts";
 
@@ -91,7 +92,7 @@ export const defaultSettings: PathTracerSettings = {
   keyLightIntensity: 7300,
   keyLightRadius: DEFAULT_LIGHT_RADIUS,
   shadowLightPosition: defaultLights.shadow,
-  shadowLightSpread: DEFAULT_SHADOW_SPREAD,
+  shadowLightSpread: shadowSpreadForRadius(DEFAULT_LIGHT_RADIUS),
   environment: [0.12, 0.12, 0.12],
   groundHeight: -0.5,
   groundAlbedo: 0.1,
@@ -106,7 +107,7 @@ export const defaultSettings: PathTracerSettings = {
   acesToneMapping: false,
   edgeMaskBias: 0.5,
   innerShadowRadius: 0.006,
-  groundReflectionRoughness: 0.1,
+  groundReflectionRoughness: 0.35,
   groundReflectionStrength: 1,
   groundReflectionIor: 1.5,
   innerShadowOpacity: 0.15,

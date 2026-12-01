@@ -28,6 +28,9 @@ import {
 import { HexColorPicker } from "react-colorful";
 import {
   Button,
+  Disclosure,
+  DisclosureButton,
+  DisclosurePanel,
   Field,
   Input,
   Label,
@@ -40,7 +43,7 @@ import FileSaver from "file-saver";
 import { parse as pathParse } from "path-browserify";
 import Psd from "@webtoon/psd";
 import { CheckIcon } from "@heroicons/react/16/solid";
-import { EyeDropperIcon } from "@heroicons/react/20/solid";
+import { ChevronDownIcon, EyeDropperIcon } from "@heroicons/react/20/solid";
 
 /* https://stackoverflow.com/questions/18650168/convert-blob-to-base64 */
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -549,92 +552,99 @@ export default function App() {
             </div>
           </div>
         </Field>
-        <Field className="space-y-2">
-          <div className="flex items-baseline justify-between">
-            <Label className="block text-sm font-medium text-white">
-              Lighting
-            </Label>
-            <button
-              type="button"
-              onClick={() => {
-                setLightAzimuth(DEFAULT_LIGHT_ANGLES.azimuth);
-                setLightElevation(DEFAULT_LIGHT_ANGLES.elevation);
-                setLightRadius(DEFAULT_LIGHT_RADIUS);
-                setRasterLightRadius(DEFAULT_RASTER_LIGHT_RADIUS);
-              }}
-              className="text-xs text-blue-400 hover:text-blue-300"
-            >
-              Reset
-            </button>
-          </div>
-          <LightingDiagram
-            azimuth={lightAzimuth}
-            elevation={lightElevation}
-            cameraAzimuth={cameraAzimuth}
-            bookWidth={coverAspect}
-            bookDepth={bookDepth}
-            onAzimuthChange={setLightAzimuth}
-          />
-          <div className="flex justify-between text-xs text-gray-400">
-            <span>Direction {Math.round(lightAzimuth)}&deg;</span>
-            <span>Elevation {Math.round(lightElevation)}&deg;</span>
-          </div>
-          <input
-            type="range"
-            aria-label="Light elevation"
-            min={MIN_ELEVATION}
-            max={MAX_ELEVATION}
-            step={1}
-            value={Math.round(lightElevation)}
-            onChange={(event) => setLightElevation(Number(event.target.value))}
-            className="w-full accent-yellow-400"
-          />
-          <div className="flex justify-between text-[10px] text-gray-500">
-            <span>Low</span>
-            <span>Overhead</span>
-          </div>
-          {renderer === RendererType.Raytraced && isWebGPUAvailable() ? (
-            <>
-              <div className="flex justify-between text-xs text-gray-400 pt-2">
-                <span>Light radius</span>
-                <span>{lightRadius.toFixed(1)}</span>
-              </div>
-              <input
-                type="range"
-                aria-label="Light radius (ray traced)"
-                min={MIN_LIGHT_RADIUS}
-                max={MAX_LIGHT_RADIUS}
-                step={0.1}
-                value={lightRadius}
-                onChange={(event) => setLightRadius(Number(event.target.value))}
-                className="w-full accent-yellow-400"
-              />
-            </>
-          ) : (
-            <>
-              <div className="flex justify-between text-xs text-gray-400 pt-2">
-                <span>Light radius</span>
-                <span>{rasterLightRadius}</span>
-              </div>
-              <input
-                type="range"
-                aria-label="Light radius (rasterized)"
-                min={MIN_RASTER_LIGHT_RADIUS}
-                max={MAX_RASTER_LIGHT_RADIUS}
-                step={1}
-                value={rasterLightRadius}
-                onChange={(event) =>
-                  setRasterLightRadius(Number(event.target.value))
-                }
-                className="w-full accent-yellow-400"
-              />
-            </>
-          )}
-          <div className="flex justify-between text-[10px] text-gray-500">
-            <span>Hard shadows</span>
-            <span>Soft shadows</span>
-          </div>
-        </Field>
+        <Disclosure as="div" defaultOpen={false}>
+          <DisclosureButton className="group flex w-full items-center justify-between text-sm font-medium text-white">
+            Lighting
+            <ChevronDownIcon className="size-5 text-gray-400 transition-transform group-data-[open]:rotate-180" />
+          </DisclosureButton>
+          <DisclosurePanel className="space-y-2 pt-3">
+            <div className="flex items-baseline justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setLightAzimuth(DEFAULT_LIGHT_ANGLES.azimuth);
+                  setLightElevation(DEFAULT_LIGHT_ANGLES.elevation);
+                  setLightRadius(DEFAULT_LIGHT_RADIUS);
+                  setRasterLightRadius(DEFAULT_RASTER_LIGHT_RADIUS);
+                }}
+                className="text-xs text-blue-400 hover:text-blue-300"
+              >
+                Reset
+              </button>
+            </div>
+            <LightingDiagram
+              azimuth={lightAzimuth}
+              elevation={lightElevation}
+              cameraAzimuth={cameraAzimuth}
+              bookWidth={coverAspect}
+              bookDepth={bookDepth}
+              onAzimuthChange={setLightAzimuth}
+            />
+            <div className="flex justify-between text-xs text-gray-400">
+              <span>Direction {Math.round(lightAzimuth)}&deg;</span>
+              <span>Elevation {Math.round(lightElevation)}&deg;</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Light elevation"
+              min={MIN_ELEVATION}
+              max={MAX_ELEVATION}
+              step={1}
+              value={Math.round(lightElevation)}
+              onChange={(event) =>
+                setLightElevation(Number(event.target.value))
+              }
+              className="w-full accent-yellow-400"
+            />
+            <div className="flex justify-between text-[10px] text-gray-500">
+              <span>Low</span>
+              <span>Overhead</span>
+            </div>
+            {renderer === RendererType.Raytraced && isWebGPUAvailable() ? (
+              <>
+                <div className="flex justify-between text-xs text-gray-400 pt-2">
+                  <span>Light radius</span>
+                  <span>{lightRadius.toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Light radius (ray traced)"
+                  min={MIN_LIGHT_RADIUS}
+                  max={MAX_LIGHT_RADIUS}
+                  step={0.1}
+                  value={lightRadius}
+                  onChange={(event) =>
+                    setLightRadius(Number(event.target.value))
+                  }
+                  className="w-full accent-yellow-400"
+                />
+              </>
+            ) : (
+              <>
+                <div className="flex justify-between text-xs text-gray-400 pt-2">
+                  <span>Light radius</span>
+                  <span>{rasterLightRadius}</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Light radius (rasterized)"
+                  min={MIN_RASTER_LIGHT_RADIUS}
+                  max={MAX_RASTER_LIGHT_RADIUS}
+                  step={1}
+                  value={rasterLightRadius}
+                  onChange={(event) =>
+                    setRasterLightRadius(Number(event.target.value))
+                  }
+                  className="w-full accent-yellow-400"
+                />
+              </>
+            )}
+            <div className="flex justify-between text-[10px] text-gray-500">
+              <span>Hard shadows</span>
+              <span>Soft shadows</span>
+            </div>
+          </DisclosurePanel>
+        </Disclosure>
         {isWebGPUAvailable() ? (
           <Field>
             <Label className="block mb-2 text-sm font-medium text-white">

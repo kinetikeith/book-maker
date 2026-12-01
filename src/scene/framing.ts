@@ -184,7 +184,7 @@ export function baseFraming(
 }
 
 /** Extra transparent space above and below the book, as a fraction of the base framing's top + bottom margins. */
-export const EXTRA_VERTICAL_MARGIN = 0.5;
+export const EXTRA_VERTICAL_MARGIN = 1.5;
 
 /**
  * Final image size and zoom: the base framing with the book's top and bottom

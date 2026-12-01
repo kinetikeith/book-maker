@@ -26,7 +26,9 @@ export const MIN_ELEVATION = 5;
  * spread scales with it, so a bigger light also softens the cast shadow.
  * Rasterized: drei RandomizedLight radius (its shadow-softness spread).
  */
-export const DEFAULT_LIGHT_RADIUS = 1.5;
+export const DEFAULT_LIGHT_RADIUS = 0.45;
+/** Radius at which the ground-shadow rig has its original spread. */
+const REFERENCE_LIGHT_RADIUS = 1.5;
 export const MIN_LIGHT_RADIUS = 0.1;
 export const MAX_LIGHT_RADIUS = 6;
 export const DEFAULT_SHADOW_SPREAD = 35;
@@ -36,7 +38,7 @@ export const MAX_RASTER_LIGHT_RADIUS = 80;
 
 /** Ground-shadow rig spread for a given ray-traced key light radius. */
 export function shadowSpreadForRadius(radius: number): number {
-  return (DEFAULT_SHADOW_SPREAD * radius) / DEFAULT_LIGHT_RADIUS;
+  return (DEFAULT_SHADOW_SPREAD * radius) / REFERENCE_LIGHT_RADIUS;
 }
 export const MAX_ELEVATION = 90;
 
@@ -70,10 +72,10 @@ export function fromSpherical({ azimuth, elevation, distance }: Spherical) {
 const keyDefault = toSpherical(DEFAULT_KEY_LIGHT);
 const shadowDefault = toSpherical(DEFAULT_SHADOW_LIGHT);
 
-/** Default angles, matching the original fixed lighting exactly. */
+/** Default key light angles (degrees). */
 export const DEFAULT_LIGHT_ANGLES = {
-  azimuth: keyDefault.azimuth,
-  elevation: keyDefault.elevation,
+  azimuth: -9,
+  elevation: 72,
 };
 
 /** Wraps an angle to (-180, 180]. */
