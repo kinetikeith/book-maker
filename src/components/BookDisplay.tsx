@@ -6,7 +6,6 @@ import {
   SRGBColorSpace,
   Texture,
   TextureLoader,
-  Vector3,
 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { AccumulativeShadows, RandomizedLight } from "@react-three/drei";
@@ -32,7 +31,13 @@ import {
   disposeBookScene,
 } from "../scene/buildBookScene.ts";
 import { isWebGPUAvailable, PathTracer } from "../raytracer/PathTracer.ts";
-import { measureBookMargins, OrthoCamera } from "../scene/framing.ts";
+import {
+  bookCamera,
+  CAMERA_POSITION,
+  CAMERA_ZOOM,
+  frameBook,
+  measureBookMargins,
+} from "../scene/framing.ts";
 
 export interface BookDisplayHandle {
   /** The rendered image as a 2D canvas (straight alpha), for export or colour picking. */
@@ -118,29 +123,6 @@ function useTexture(url: string): Texture | null {
     };
   }, [url]);
   return texture;
-}
-
-/** Camera placement shared by both renderers (orthographic, looking at the origin). */
-const CAMERA_POSITION = new Vector3(-4, 1.5, 10);
-const CAMERA_ZOOM = 400;
-
-/**
- * The camera both renderers effectively use, expressed around the unscaled
- * book. The WebGL renderer scales the book by (zoom / dpr) and uses a frustum
- * of (viewWidth / CAMERA_ZOOM); dividing one by the other gives the visible
- * extent in book units.
- */
-function bookCamera(
-  imageWidth: number,
-  imageHeight: number,
-  zoom: number,
-): OrthoCamera {
-  return {
-    position: CAMERA_POSITION,
-    target: new Vector3(0, 0, 0),
-    halfWidth: imageWidth / (2 * CAMERA_ZOOM * zoom),
-    halfHeight: imageHeight / (2 * CAMERA_ZOOM * zoom),
-  };
 }
 
 interface ViewProps {
@@ -356,24 +338,11 @@ export default function BookDisplay({
   const coverAspect = coverMap ? aspectOf(coverMap) : 1;
   const spineAspect = spineMap ? aspectOf(spineMap) : 0;
 
-  let { imageWidth, imageHeight, zoom } = useMemo(() => {
-    let itemScalingInv = coverAspect;
-    if (bookType !== BookType.Saddlestitch) itemScalingInv += spineAspect * 0.4;
-
-    if (scalingMode === ScalingMode.FixedWidth) {
-      return {
-        imageWidth: size,
-        imageHeight: (size * 0.8) / itemScalingInv,
-        zoom: size / itemScalingInv / 600,
-      };
-    } else {
-      return {
-        imageWidth: size * 1.3 * itemScalingInv,
-        imageHeight: size,
-        zoom: size / 480,
-      };
-    }
-  }, [scalingMode, size, coverAspect, spineAspect, bookType]);
+  let { imageWidth, imageHeight, zoom } = useMemo(
+    () =>
+      frameBook(scene, scalingMode, size, coverAspect, spineAspect, bookType),
+    [scene, scalingMode, size, coverAspect, spineAspect, bookType],
+  );
 
   const pixels = imageWidth * imageHeight;
   const MAX_PIXELS = 7200000;
