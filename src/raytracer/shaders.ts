@@ -63,7 +63,7 @@ struct Uniforms {
   rowStart: u32,           // this dispatch covers rows [rowStart, rowEnd)
   rowEnd: u32,
   overwrite: u32,          // 1 on the first pass: replace instead of accumulate
-  pad0: u32,
+  maskBias: f32,           // edge mask falloff bias in (0, 1); 0.5 = plain smoothstep
   maskLeft: f32,           // shadow edge mask gradient widths in pixels (= book margins; 0 = off)
   maskRight: f32,
   reflection: vec4f,       // x: ground roughness, y: strength, z: bottom margin (px), w: F0
@@ -408,19 +408,23 @@ fn groundShadowAlpha(p: vec3f) -> f32 {
   return clamp(1.0 - 3.0 * light / u.groundParams.z, 0.0, 1.0) * u.groundParams.w;
 }
 
-// Must match shadowMaskFalloff() in src/scene/framing.ts.
-const MASK_EXPONENT = 5.0;
-
-/** Exponential falloff: 0 at t = 0 (image edge), 1 at t = 1 (book edge). */
+/**
+ * Edge mask falloff: smoothstep of a biased t, 0 at t = 0 (image edge) and
+ * 1 at t = 1 (book edge). Schlick's bias maps 0.5 -> bias, so bias 0.5 is
+ * plain smoothstep, > 0.5 rises sooner (keeps more), < 0.5 rises later.
+ * Must match edgeMaskFalloff() in src/scene/framing.ts.
+ */
 fn maskFalloff(t: f32) -> f32 {
   let x = clamp(t, 0.0, 1.0);
-  return (1.0 - exp(-MASK_EXPONENT * x)) / (1.0 - exp(-MASK_EXPONENT));
+  let b = clamp(u.maskBias, 0.001, 0.999);
+  let biased = x / ((1.0 / b - 2.0) * (1.0 - x) + 1.0);
+  return biased * biased * (3.0 - 2.0 * biased);
 }
 
 /**
- * Flat horizontal mask applied to the ground shadow only: 0 at the left and
- * right image edges, rising to 1 where the book starts, so the shadow can
- * never be cut off hard by the image edge.
+ * Flat horizontal mask for the ground shadow and reflection (never the
+ * book): 0 at the left and right image edges, rising to 1 where the book
+ * starts, so neither can be cut off hard by the image edge.
  */
 fn shadowMask(x: f32) -> f32 {
   var m = 1.0;

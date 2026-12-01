@@ -54,6 +54,12 @@ export interface PathTracerSettings {
    * larger image dimension (kept below 0.02); opacity is the darkening at
    * full strength. It changes only the book's colour, never the ground shadow.
    */
+  /**
+   * Bias of the smoothstep edge mask that fades the ground shadow and
+   * reflection out towards the image edges, in (0, 1). 0.5 = plain
+   * smoothstep; higher keeps more near the edges, lower fades sooner.
+   */
+  edgeMaskBias: number;
   innerShadowRadius: number;
   /**
    * Glossy reflection of the book in the ground. Roughness uses Blender's
@@ -85,6 +91,7 @@ export const defaultSettings: PathTracerSettings = {
   // colours, as the WebGL renderer does.
   exposure: 0.85,
   acesToneMapping: false,
+  edgeMaskBias: 0.5,
   innerShadowRadius: 0.006,
   groundReflectionRoughness: 0.1,
   groundReflectionStrength: 1,
@@ -536,7 +543,9 @@ export class PathTracer {
     u32[43] = rowEnd;
     u32[44] = this.samples === 0 ? 1 : 0;
     const margins = this.bookMargins();
-    // Ground shadow fades out exponentially across each side margin.
+    // Shadow and reflection fade out across each side margin (and the
+    // reflection across the bottom margin) with a biased smoothstep.
+    f32[45] = s.edgeMaskBias;
     f32[46] = margins?.left ?? 0;
     f32[47] = margins?.right ?? 0;
     const f0 = ((s.groundReflectionIor - 1) / (s.groundReflectionIor + 1)) ** 2;

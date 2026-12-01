@@ -98,30 +98,34 @@ export function measureBookMargins(
   };
 }
 
-/** Must match MASK_EXPONENT in the path tracer shader. */
-const MASK_EXPONENT = 5;
-
 /**
- * Exponential falloff of the shadow edge mask for t in [0, 1]
- * (0 = image edge, 1 = book edge).
+ * Edge mask falloff for t in [0, 1] (0 = image edge, 1 = book edge):
+ * smoothstep of Schlick's bias, x / ((1/b - 2)(1 - x) + 1), which maps
+ * 0.5 -> b. Bias 0.5 is plain smoothstep; above 0.5 the curve rises sooner
+ * (keeps more shadow/reflection), below 0.5 it rises later.
+ * Same formula as maskFalloff() in the path tracer shader.
  */
-export function shadowMaskFalloff(t: number): number {
+export function edgeMaskFalloff(t: number, bias = 0.5): number {
   const x = Math.min(1, Math.max(0, t));
-  return (1 - Math.exp(-MASK_EXPONENT * x)) / (1 - Math.exp(-MASK_EXPONENT));
+  const b = Math.min(0.999, Math.max(0.001, bias));
+  const biased = x / ((1 / b - 2) * (1 - x) + 1);
+  return biased * biased * (3 - 2 * biased);
 }
 
 /**
- * Horizontal shadow mask at image column x (pixels): 0 at the left/right
+ * Horizontal edge mask at image column x (pixels): 0 at the left/right
  * image edges, 1 from the book's edge inwards. Same formula as the shader.
  */
-export function shadowMaskValue(
+export function edgeMaskValue(
   x: number,
   width: number,
   margins: Margins,
+  bias = 0.5,
 ): number {
   let m = 1;
-  if (margins.left > 0) m *= shadowMaskFalloff(x / margins.left);
-  if (margins.right > 0) m *= shadowMaskFalloff((width - x) / margins.right);
+  if (margins.left > 0) m *= edgeMaskFalloff(x / margins.left, bias);
+  if (margins.right > 0)
+    m *= edgeMaskFalloff((width - x) / margins.right, bias);
   return m;
 }
 
