@@ -1,50 +1,40 @@
-# React + TypeScript + Vite
+# 3D Book Maker
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+This is a utility built to take flat images of books and generate them in 3D. Currently, hardcover, perfect bound, and saddlestitched books can be generated. The utility can be found at [kinetikeith.github.io/book-maker](https://kinetikeith.github.io/book-maker/).
 
-Currently, two official plugins are available:
+## Options
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+When the utility is opened a placeholder book will be generated. You can adjust the book type, insert the needed cover files, and adjust the scaling. If the book is hardcover you can also choose the color of the inside wrap on the back cover. The "Download Image" option allows you to download the file directly to your computer as a png. Copy image copies the png to your clipboard for use in other programs.
+The utility accepts pngs, jpegs, and psds (psd implementation is kinda jank though so watch out)
 
-## Expanding the ESLint configuration
+### Perfect Bound
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+To generate a perfect bound book, insert your cover and spine files and wait for you image to fully generate.
 
-- Configure the top-level `parserOptions` property like this:
+### Hardcover
 
-```js
-export default tseslint.config({
-  languageOptions: {
-    // other options...
-    parserOptions: {
-      project: ["./tsconfig.node.json", "./tsconfig.app.json"],
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-});
-```
+To generate a hardcover book, insert your cover and spine files and pick the color for the back cover wrap, then wait for you image to fully generate.
 
-- Replace `tseslint.configs.recommended` to `tseslint.configs.recommendedTypeChecked` or `tseslint.configs.strictTypeChecked`
-- Optionally add `...tseslint.configs.stylisticTypeChecked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and update the config:
+### Saddlestitch
 
-```js
-// eslint.config.js
-import react from "eslint-plugin-react";
+To generate a saddlestitched book, insert your cover file and wait for you image to fully generate.
 
-export default tseslint.config({
-  // Set the react version
-  settings: { react: { version: "18.3" } },
-  plugins: {
-    // Add the react plugin
-    react,
-  },
-  rules: {
-    // other rules...
-    // Enable its recommended rules
-    ...react.configs.recommended.rules,
-    ...react.configs["jsx-runtime"].rules,
-  },
-});
-```
+### Spiral Bound
+
+To generate a spiral bound book, insert your cover file, adjust the spine width and wait for the image to fully generate.
+
+## Batch Mode
+
+Click "Batch Mode" on the main page to generate many books in one pass. Drop in as many cover files as you like, and (for perfect bound or hardcover books) drop your spine files into the separate spines box. Covers and spines are paired up automatically by matching their filenames, so exact naming isn't required — each pairing shows a match confidence, and you can override any pairing by hand from its dropdown.
+
+### Setting Book Types
+
+Choose a default book type, which is applied to every new cover you add. Each book in the list can also be switched to its own type individually, overriding the default. Hardcover books get their back cover wrap color guessed automatically from the cover art; click the color swatch next to a row to override it manually if the guess is wrong.
+
+### Spine Type CSV
+
+Instead of setting every book's type by hand, you can upload a CSV with the book name in column A, the spine type (Perfect bound, Hardcover, or Saddlestitch) in column B, and — optionally, for hardcover rows only — a hex back-cover color (e.g. `#3d2b1a`) in column C. Book names are fuzzy-matched to your uploaded covers, so the CSV doesn't need exact filenames, and a header row is detected automatically and skipped. Leave column C blank for non-hardcover rows, or for hardcover rows where you want the automatic color guess left alone.
+
+### Running a Batch
+
+Once your books are ready — each one either doesn't need a spine, or has a spine matched to it, with hardcover back colors resolved — click "Start Batch" to generate them one at a time. When finished, a `book-maker-batch.zip` downloads containing a PNG for every book plus a `book-maker-batch.csv` recording each book's type (and, for hardcover books, its back-cover color). Re-upload that CSV on a future batch (as the Spine Type CSV above) to redo the same run without resetting every book's settings by hand. If an image fails to load partway through, the batch stops and tells you which file caused the problem.

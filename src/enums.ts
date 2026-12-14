@@ -3,6 +3,7 @@ export enum BookType {
   Hardcover,
   Saddlestitch,
   SpiralBound,
+  BoardBook,
 }
 
 export enum ScalingMode {
