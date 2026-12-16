@@ -1,0 +1,156 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <div class="sec">
+    <div class="row">
+      <button id="analyze" class="primary">Analyze document</button>
+      <span id="docInfo" class="hint"></span>
+    </div>
+    <img id="imgOrig" class="preview" alt="" />
+  </div>
+
+  <div class="sec">
+    <div class="h">Substrate &amp; palette</div>
+    <div class="row">
+      <span class="lbl">Substrate</span>
+      <div id="subSwatch" class="swatch"></div>
+      <input type="text" id="substrate" value="#ffffff" class="hex" />
+    </div>
+    <div class="row">
+      <span class="lbl">Method</span>
+      <select id="palMethod"></select>
+    </div>
+    <div class="row">
+      <span class="lbl">Inks</span>
+      <input type="number" id="palCount" value="5" min="1" max="16" class="num" />
+      <span class="lbl2">Space</span>
+      <select id="palSpace"><option value="lab">CIELAB</option><option value="oklab">OKLab</option></select>
+    </div>
+    <div class="row" data-for="meanshift">
+      <span class="lbl">Bandwidth ΔE</span>
+      <input type="number" id="palBandwidth" value="12" min="2" max="40" class="num" />
+    </div>
+    <div class="row" data-for="hull">
+      <span class="lbl">Tightness</span>
+      <input type="number" id="palTight" value="0" min="0" max="1" step="0.1" class="num" />
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="snap" /> Snap to generic ink library</label>
+    </div>
+    <div class="row">
+      <button id="suggest">Suggest palette</button>
+      <button id="addInk">+ Ink</button>
+    </div>
+    <div id="palInfo" class="hint"></div>
+    <div id="palette"></div>
+  </div>
+
+  <div class="sec">
+    <div class="h">Separation</div>
+    <div class="row">
+      <span class="lbl">Strategy</span>
+      <select id="sepMethod"></select>
+    </div>
+
+    <div class="sub" data-method="index">
+      <div class="row">
+        <span class="lbl">Dither</span>
+        <select id="idxDither">
+          <option value="floyd">Floyd–Steinberg</option>
+          <option value="atkinson">Atkinson</option>
+          <option value="stucki">Stucki</option>
+          <option value="bayer">Ordered (Bayer)</option>
+          <option value="none">None</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="lbl">Distance</span>
+        <select id="idxMetric"><option value="de76">ΔE76</option><option value="de2000">ΔE2000</option></select>
+      </div>
+    </div>
+
+    <div class="sub" data-method="softmask">
+      <div class="row">
+        <span class="lbl">Weighting</span>
+        <select id="smKind">
+          <option value="idw">Inverse distance</option>
+          <option value="softmax">Gaussian / softmax</option>
+          <option value="falloff">Color-range falloff</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="lbl">Distance</span>
+        <select id="smMetric"><option value="de76">ΔE76</option><option value="de2000">ΔE2000</option></select>
+      </div>
+      <div class="row" data-kind="idw"><span class="lbl">Power p</span><input type="number" id="smPower" value="3" class="num" /></div>
+      <div class="row" data-kind="softmax"><span class="lbl">Sigma ΔE</span><input type="number" id="smSigma" value="12" class="num" /></div>
+      <div class="row" data-kind="falloff">
+        <span class="lbl">Radius</span><input type="number" id="smRadius" value="5" class="num" />
+        <span class="lbl2">Fuzz</span><input type="number" id="smFuzz" value="25" class="num" />
+      </div>
+      <div class="row" data-kind="falloff"><label class="chk"><input type="checkbox" id="smNorm" /> Normalize overlaps</label></div>
+    </div>
+
+    <div class="sub" data-method="unmix">
+      <div class="row">
+        <span class="lbl">Print model</span>
+        <select id="umModel"></select>
+      </div>
+      <div class="row">
+        <span class="lbl">Economy</span><input type="number" id="umEconomy" value="1" step="0.5" class="num" />
+        <span class="lbl2" data-model="yn">YN n</span><input type="number" id="umN" value="1.7" step="0.1" class="num" data-model="yn" />
+      </div>
+      <div class="row">
+        <span class="lbl">Max inks/px</span><input type="number" id="umMaxInks" value="3" class="num" />
+        <span class="lbl2">TAC %</span><input type="number" id="umTac" value="300" step="10" class="num" />
+      </div>
+    </div>
+
+    <div class="sub" data-method="layers">
+      <div class="row">
+        <span class="lbl">Decomposition</span>
+        <select id="lyKind">
+          <option value="fcls">Convex / barycentric</option>
+          <option value="sparse">Sparse soft segmentation</option>
+        </select>
+      </div>
+      <div class="row" data-kind="sparse"><span class="lbl">Sparsity λ</span><input type="number" id="lySparsity" value="0.05" step="0.01" class="num" /></div>
+    </div>
+
+    <div class="row">
+      <span class="lbl" data-grid>LUT grid</span>
+      <select id="grid" data-grid><option>9</option><option selected>17</option><option>25</option><option>33</option></select>
+      <span class="lbl2">Min dot %</span><input type="number" id="minDot" value="2" class="num" />
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="underbase" /> White underbase</label>
+      <span class="lbl2">choke px</span><input type="number" id="choke" value="1" class="num" />
+    </div>
+    <div class="row">
+      <button id="preview">Preview</button>
+      <button id="create" class="primary">Create spot channels</button>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="newDoc" checked /> In a new document</label>
+    </div>
+    <div id="bar"><div id="barFill"></div></div>
+    <div id="status" class="hint"></div>
+  </div>
+
+  <div class="sec" id="results">
+    <div class="h">Simulated print</div>
+    <img id="imgComp" class="preview" alt="" />
+    <div id="stats" class="hint"></div>
+    <div class="h">ΔE map</div>
+    <img id="imgDE" class="preview" alt="" />
+    <div id="coverage"></div>
+  </div>
+
+  <script src="spotsep.js"></script>
+  <script src="index.js"></script>
+</body>
+</html>

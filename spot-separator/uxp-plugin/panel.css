@@ -1,0 +1,29 @@
+/* UXP supports a subset of CSS: flexbox, no grid. Host variables follow the Photoshop theme. */
+body {
+  color: var(--uxp-host-text-color, #ddd);
+  font-size: var(--uxp-host-font-size, 12px);
+  padding: 8px;
+  margin: 0;
+}
+.sec { border-bottom: 1px solid var(--uxp-host-border-color, #444); padding: 8px 0; }
+.h { font-weight: bold; margin: 2px 0 6px; }
+.row { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; margin: 3px 0; }
+.lbl { width: 92px; flex-shrink: 0; }
+.lbl2 { margin: 0 4px 0 8px; }
+.hint { color: var(--uxp-host-text-color-secondary, #999); margin: 3px 0; }
+select { flex-grow: 1; min-width: 120px; }
+input.num { width: 52px; }
+input.hex { width: 76px; }
+button { margin-right: 6px; }
+button.primary { font-weight: bold; }
+.chk { display: flex; flex-direction: row; align-items: center; }
+.swatch { flex-shrink: 0; width: 18px; height: 18px; border: 1px solid #0008; border-radius: 3px; margin-right: 6px; }
+.preview { width: 100%; margin-top: 6px; border-radius: 2px; }
+.ink { display: flex; flex-direction: row; align-items: center; margin: 2px 0; }
+.ink .name { flex-grow: 1; margin: 0 4px; }
+.ink .share { width: 40px; text-align: right; color: #999; }
+.ink .del { min-width: 24px; width: 24px; padding: 0; margin: 0 0 0 4px; }
+#bar { height: 4px; background: #0003; margin-top: 6px; }
+#barFill { height: 4px; width: 0; background: #3d8bfd; }
+.cov { display: flex; flex-direction: row; align-items: center; margin: 2px 0; }
+.cov .bar { height: 6px; background: #3d8bfd; margin-left: 6px; }
