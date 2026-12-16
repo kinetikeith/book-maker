@@ -8,7 +8,8 @@ const $ = (id) => document.getElementById(id);
 
 const PREVIEW_SIZE = 480;
 const FULL_RES_WARN_MP = 60;
-const state = { preview: null, palette: [], docId: null };
+const state = { preview: null, palette: [], docId: null, library: null };
+const LIBRARY_KEY = "spotsep.library.v1";
 
 // ---------------------------------------------------------------- UI setup
 function fill(sel, entries, value) {
@@ -144,10 +145,19 @@ function renderPalette() {
     const sw = document.createElement("div");
     sw.className = "swatch";
     sw.style.backgroundColor = ink.hex;
+    sw.title = "Change with the Color Picker";
+    sw.addEventListener("click", () => guarded(async () => {
+      const picked = await pickColor(ink.hex);
+      if (picked) { state.palette[i] = Object.assign(picked, { share: null }); renderPalette(); }
+    }));
     const hex = document.createElement("input");
     hex.type = "text"; hex.className = "hex"; hex.value = ink.hex;
     hex.addEventListener("input", () => {
-      try { ink.hex = S.makeInk(hex.value).hex; sw.style.backgroundColor = ink.hex; ink.share = null; } catch (e) { /* typing */ }
+      try {
+        ink.hex = S.makeInk(hex.value).hex;
+        delete ink.lab; // typed hex replaces any exact Lab value
+        sw.style.backgroundColor = ink.hex; ink.share = null;
+      } catch (e) { /* typing */ }
     });
     const name = document.createElement("input");
     name.type = "text"; name.className = "name"; name.value = ink.name;
@@ -162,13 +172,184 @@ function renderPalette() {
     box.appendChild(row);
   });
 }
-$("addInk").addEventListener("click", () => { state.palette.push({ name: "Ink " + (state.palette.length + 1), hex: "#808080" }); renderPalette(); });
+
+/** Palette entry from an ink: keeps the exact Lab (used for the spot channel color). */
+function entry(ink, share) {
+  const k = S.makeInk(ink);
+  return { name: k.name, hex: k.hex, lab: k.lab, share: share == null ? k.share : share };
+}
+
+/** If a color matches a loaded swatch (by name, or almost exactly by color), use that swatch. */
+function resolveSwatch(spec) {
+  const lib = state.library && state.library.swatches;
+  if (!lib || !lib.length) return spec;
+  if (spec.name) {
+    const n = spec.name.trim().toLowerCase();
+    const hit = lib.find((s) => s.name.trim().toLowerCase() === n);
+    if (hit) return { name: hit.name, lab: hit.lab };
+  }
+  if (spec.lab || spec.rgb || spec.hex) {
+    const k = S.makeInk(spec);
+    let best = null, bd = 1.0;
+    for (const s of lib) {
+      const d = S.de2000(k.lab[0], k.lab[1], k.lab[2], s.lab[0], s.lab[1], s.lab[2]);
+      if (d < bd) { bd = d; best = s; }
+    }
+    if (best) return { name: best.name, lab: best.lab };
+  }
+  return spec;
+}
+
+/** Open Photoshop's Color Picker (with its Color Libraries button). Returns a palette entry or null. */
+async function pickColor(initialHex) {
+  const rgb = S.hexToRgb(initialHex || "#808080");
+  let res;
+  await core.executeAsModal(async () => {
+    res = await action.batchPlay([{
+      _obj: "showColorPicker",
+      _target: { _ref: "application" },
+      context: "General Picker",
+      color: { _obj: "RGBColor", red: rgb[0], grain: rgb[1], blue: rgb[2] },
+    }], {});
+  }, { commandName: "Pick spot color" });
+  const r = res && res[0];
+  if (!r || r._obj === "error") throw new Error("The Color Picker could not be opened" + (r && r.message ? ": " + r.message : ".") + " Use Foreground instead.");
+  if (r.value === false) return null; // cancelled
+  let spec = S.inkFromDescriptor(r.color) || {};
+  const fromFloat = r.RGBFloatColor ? S.inkFromDescriptor(Object.assign({ _obj: "RGBFloatColor" }, r.RGBFloatColor)) : null;
+  if (!spec.lab && !spec.rgb && fromFloat) spec = Object.assign({}, fromFloat, spec.name ? { name: spec.name } : {});
+  if (!spec.lab && !spec.rgb) throw new Error("The Color Picker returned no color.");
+  return entry(resolveSwatch(spec));
+}
+
+/** The current foreground color (e.g. after clicking a swatch in the Swatches panel). */
+async function foregroundEntry() {
+  const fg = app.foregroundColor;
+  let spec = null;
+  try { spec = { lab: [fg.lab.l, fg.lab.a, fg.lab.b] }; } catch (e) { /* fall through */ }
+  if (!spec) spec = { hex: "#" + fg.rgb.hexValue };
+  try {
+    // Book colors (Pantone etc.) report their name in the descriptor.
+    const r = await action.batchPlay([{
+      _obj: "get",
+      _target: [{ _property: "foregroundColor" }, { _ref: "application", _enum: "ordinal", _value: "targetEnum" }],
+    }], {});
+    const d = S.inkFromDescriptor(r && r[0] && r[0].foregroundColor);
+    if (d && d.name) spec.name = d.name;
+  } catch (e) { /* name is optional */ }
+  return entry(resolveSwatch(spec));
+}
+
+$("pickInk").addEventListener("click", () => guarded(async () => {
+  const last = state.palette[state.palette.length - 1];
+  const e = await pickColor(last ? last.hex : "#808080");
+  if (e) addEntry(e);
+}));
+$("fgInk").addEventListener("click", () => guarded(async () => {
+  addEntry(await foregroundEntry());
+}));
+
+/** Add a palette entry unless the same swatch is already there. */
+function addEntry(e) {
+  const dup = state.palette.find((p) => p.name === e.name && S.makeInk(p).hex === e.hex);
+  if (dup) { status(e.name + " is already in the palette."); return false; }
+  state.palette.push(e);
+  renderPalette();
+  status("Added " + e.name + ".");
+  return true;
+}
+
+// ---------------------------------------------------------------- swatch library
+function snapLibrary() {
+  const mode = $("snapTo").value;
+  if (mode === "generic") return S.GENERIC_LIBRARY;
+  if (mode === "swatches") {
+    if (!state.library || !state.library.swatches.length) throw new Error("Load a swatch file first, or choose another Snap to option.");
+    return state.library.swatches;
+  }
+  return null;
+}
+
+function setLibrary(lib, persist) {
+  state.library = lib;
+  if (persist) {
+    try {
+      if (lib) localStorage.setItem(LIBRARY_KEY, JSON.stringify({ title: lib.title, swatches: lib.swatches.map((s) => ({ n: s.name, l: s.lab.map((v) => +v.toFixed(3)) })) }));
+      else localStorage.removeItem(LIBRARY_KEY);
+    } catch (e) { console.warn("Could not save the swatch library", e); }
+  }
+  renderLibrary();
+}
+function restoreLibrary() {
+  try {
+    const j = JSON.parse(localStorage.getItem(LIBRARY_KEY) || "null");
+    if (j && j.swatches) {
+      setLibrary({ title: j.title, swatches: j.swatches.map((s) => S.makeInk({ name: s.n, lab: s.l })) }, false);
+      $("snapTo").value = "swatches";
+    }
+  } catch (e) { /* ignore */ }
+  renderLibrary();
+}
+
+const MAX_TILES = 300;
+function renderLibrary() {
+  const lib = state.library;
+  const grid = $("libGrid");
+  grid.innerHTML = "";
+  show($("libFilterRow"), !!lib);
+  if (!lib) {
+    $("libInfo").textContent = "Load .aco or .ase files exported from the Swatches panel, or .acb color books.";
+    return;
+  }
+  const q = $("libFilter").value.trim().toLowerCase();
+  const hits = q ? lib.swatches.filter((s) => s.name.toLowerCase().includes(q)) : lib.swatches;
+  $("libInfo").textContent = `${lib.title}: ${lib.swatches.length} swatches` +
+    (hits.length > MAX_TILES ? `, showing ${MAX_TILES} of ${hits.length}; type to filter` : q ? `, ${hits.length} match` : "") + ". Click one to add it.";
+  for (const s of hits.slice(0, MAX_TILES)) {
+    const t = document.createElement("div");
+    t.className = "tile";
+    t.style.backgroundColor = s.hex;
+    t.title = s.name;
+    t.addEventListener("mouseenter", () => ($("libHover").textContent = `${s.name}  L ${s.lab[0].toFixed(1)} a ${s.lab[1].toFixed(1)} b ${s.lab[2].toFixed(1)}`));
+    t.addEventListener("click", () => addEntry(entry({ name: s.name, lab: s.lab })));
+    grid.appendChild(t);
+  }
+}
+$("libFilter").addEventListener("input", renderLibrary);
+
+$("loadSwatches").addEventListener("click", () => guarded(async () => {
+  const uxp = require("uxp");
+  const picked = await uxp.storage.localFileSystem.getFileForOpening({ types: ["aco", "ase", "acb"], allowMultiple: true });
+  const files = !picked ? [] : Array.isArray(picked) ? picked : [picked];
+  if (!files.length) return;
+  const titles = [], swatches = [];
+  for (const f of files) {
+    const buf = await f.read({ format: uxp.storage.formats.binary });
+    const lib = S.parseSwatchFile(buf, f.name);
+    titles.push(lib.title);
+    swatches.push(...lib.swatches);
+  }
+  setLibrary({ title: titles.join(" + "), swatches }, true);
+  if ($("snapTo").value === "none") $("snapTo").value = "swatches";
+  status(`Loaded ${swatches.length} swatches.`);
+}));
+$("clearSwatches").addEventListener("click", () => { setLibrary(null, true); });
+
+$("snapNow").addEventListener("click", () => guarded(async () => {
+  const lib = snapLibrary();
+  if (!lib) throw new Error("Choose what to snap to first.");
+  if (!state.palette.length) throw new Error("The palette is empty.");
+  const snapped = S.snapToLibrary(state.palette.map((e) => S.makeInk(e)), lib.map((s) => S.makeInk(s)));
+  state.palette = snapped.map((k, i) => entry(k, state.palette[i].share));
+  renderPalette();
+  status("Snapped each ink to the nearest unused swatch.");
+}));
 
 function paletteOptions() {
   return {
     method: $("palMethod").value, count: +$("palCount").value, space: $("palSpace").value,
     substrate: substrateHex(), bandwidth: +$("palBandwidth").value, tightness: +$("palTight").value,
-    snap: $("snap").checked, library: S.GENERIC_LIBRARY,
+    snap: !!snapLibrary(), library: snapLibrary() || [],
   };
 }
 function sepOptions(composite) {
@@ -222,7 +403,7 @@ $("suggest").addEventListener("click", () => guarded(async () => {
   await ensurePreview();
   if ($("palMethod").value === "manual") { status("Manual: edit the inks below."); return; }
   const r = S.selectPalette(state.preview, paletteOptions());
-  state.palette = r.inks.map((k) => ({ name: k.name, hex: k.hex, share: k.share }));
+  state.palette = r.inks.map((k) => entry(k));
   renderPalette();
   $("palInfo").textContent = r.info;
 }));
@@ -284,4 +465,5 @@ $("create").addEventListener("click", () => guarded(async () => {
   status(`Created ${r.inks.length + (r.underbase ? 1 : 0)} spot channels (${r.ms} ms separation).`);
 }));
 
+restoreLibrary();
 status("Open an image, then click Analyze document.");

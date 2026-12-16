@@ -47,12 +47,21 @@
       <label data-for="meanshift">Bandwidth ΔE <input type="number" id="palBandwidth" min="2" max="40" value="12" /></label>
       <label data-for="hull">Tightness <input type="number" id="palTight" min="0" max="1" step="0.1" value="0" /></label>
     </div>
-    <label class="chk"><input type="checkbox" id="snap" /> Snap to ink library</label>
+    <label>Snap to
+      <select id="snapTo">
+        <option value="none">Nothing (exact colors)</option>
+        <option value="swatches">Loaded swatches</option>
+        <option value="text">Text library (below)</option>
+      </select>
+    </label>
     <details>
-      <summary>Ink library (name, #hex per line)</summary>
+      <summary>Text library (name, #hex per line)</summary>
       <textarea id="library" rows="8" spellcheck="false"></textarea>
     </details>
-    <button id="suggest" class="primary">Suggest palette</button>
+    <div class="row">
+      <button id="suggest" class="primary">Suggest palette</button>
+      <button id="snapNow" title="Replace each ink with the nearest unused swatch">Snap now</button>
+    </div>
     <p class="hint" id="palInfo"></p>
     <div id="palette"></div>
     <div class="row">
@@ -60,6 +69,18 @@
       <button id="savePal">Save palette</button>
       <label class="btn"><input type="file" id="loadPal" accept=".json" hidden />Load palette</label>
     </div>
+  </section>
+
+  <section>
+    <h2>Swatch library</h2>
+    <div class="row">
+      <label class="btn"><input type="file" id="loadSwatches" accept=".aco,.ase,.acb" multiple hidden />Load swatches…</label>
+      <button id="clearSwatches">Clear</button>
+    </div>
+    <p class="hint" id="libInfo"></p>
+    <input type="text" id="libFilter" placeholder="Filter by name…" style="width:100%" />
+    <div id="libGrid"></div>
+    <p class="hint" id="libHover"></p>
   </section>
 
   <section>

@@ -219,6 +219,170 @@
     ].map(([name, hex]) => ({ name, hex }));
 
     // ------------------------------------------------------------------
+    // Swatch files: .aco (Photoshop swatches), .ase (Adobe Swatch Exchange),
+    // .acb (Photoshop color books, e.g. Pantone)
+    // ------------------------------------------------------------------
+
+    function binReader(buf) {
+      const ab = buf instanceof ArrayBuffer ? buf : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      const dv = new DataView(ab);
+      let o = 0;
+      const need = (n) => { if (o + n > dv.byteLength) throw new Error("Unexpected end of swatch file"); };
+      return {
+        get pos() { return o; }, set pos(v) { o = v; },
+        left: () => dv.byteLength - o,
+        u8: () => { need(1); return dv.getUint8(o++); },
+        u16: () => { need(2); const v = dv.getUint16(o); o += 2; return v; },
+        i16: () => { need(2); const v = dv.getInt16(o); o += 2; return v; },
+        u32: () => { need(4); const v = dv.getUint32(o); o += 4; return v; },
+        f32: () => { need(4); const v = dv.getFloat32(o); o += 4; return v; },
+        ascii: (n) => { need(n); let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode(dv.getUint8(o++)); return s; },
+        utf16: (n) => { need(2 * n); let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode(dv.getUint16(o + 2 * i)); o += 2 * n; return s.replace(/\u0000+$/, ""); },
+      };
+    }
+    function hsbToRgb(h, s, v) {
+      const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+      return [f(5) * 255, f(3) * 255, f(1) * 255];
+    }
+    // Naive CMYK -> RGB (no ICC profile). Only approximate; spot inks are better given as Lab.
+    function cmykToRgb(c, m, y, k) {
+      return [255 * (1 - c) * (1 - k), 255 * (1 - m) * (1 - k), 255 * (1 - y) * (1 - k)];
+    }
+    // Photoshop strings may be localization keys like "$$$/colorbook/x=PANTONE ", and use ^R/^C for ®/©.
+    function cleanPsString(s) {
+      s = String(s || "");
+      if (s.startsWith("$$$/")) s = s.slice(s.indexOf("=") + 1);
+      return s.replace(/\^R/g, "®").replace(/\^C/g, "©");
+    }
+
+    function parseACO(r) {
+      const sections = {};
+      while (r.left() >= 4) {
+        const ver = r.u16(), count = r.u16();
+        if (ver !== 1 && ver !== 2) break;
+        const list = [];
+        for (let i = 0; i < count; i++) {
+          const space = r.u16(), w = r.u16(), x = r.u16(), y = r.u16(), z = r.u16();
+          let name = "";
+          if (ver === 2) name = r.utf16(r.u32());
+          const sx = x > 32767 ? x - 65536 : x, sy = y > 32767 ? y - 65536 : y;
+          let spec = null;
+          if (space === 0) spec = { rgb: [w / 257, x / 257, y / 257] };
+          else if (space === 1) spec = { rgb: hsbToRgb((w / 65535) * 360, x / 65535, y / 65535) };
+          else if (space === 2) spec = { rgb: cmykToRgb(1 - w / 65535, 1 - x / 65535, 1 - y / 65535, 1 - z / 65535) }; // 0 = 100% ink
+          else if (space === 7) spec = { lab: [w / 100, sx / 100, sy / 100] };
+          else if (space === 8) { const g = 255 * (1 - w / 10000); spec = { rgb: [g, g, g] }; } // 0..10000 = 0..100% K
+          if (spec) list.push(Object.assign(spec, { name: name || "Swatch " + (i + 1) }));
+        }
+        sections[ver] = list;
+      }
+      return { title: "", swatches: sections[2] || sections[1] || [] };
+    }
+
+    function parseASE(r) {
+      r.ascii(4); r.u16(); r.u16();
+      const n = r.u32();
+      const swatches = [];
+      let group = "";
+      for (let i = 0; i < n && r.left() >= 6; i++) {
+        const type = r.u16(), len = r.u32(), end = r.pos + len;
+        if (type === 0xc001) group = r.utf16(r.u16());
+        else if (type === 0xc002) group = "";
+        else if (type === 0x0001) {
+          const name = r.utf16(r.u16());
+          const model = r.ascii(4).trim().toUpperCase();
+          let spec = null;
+          if (model === "RGB") spec = { rgb: [r.f32() * 255, r.f32() * 255, r.f32() * 255] };
+          else if (model === "LAB") spec = { lab: [r.f32() * 100, r.f32(), r.f32()] };
+          else if (model === "CMYK") spec = { rgb: cmykToRgb(r.f32(), r.f32(), r.f32(), r.f32()) };
+          else if (model === "GRAY") { const g = r.f32() * 255; spec = { rgb: [g, g, g] }; } // 1 = white
+          const kind = r.left() >= 2 && r.pos + 2 <= end ? r.u16() : 2;
+          if (spec) swatches.push(Object.assign(spec, { name: name || "Swatch " + (swatches.length + 1), group, spot: kind === 1 }));
+        }
+        r.pos = end;
+      }
+      return { title: "", swatches };
+    }
+
+    function parseACB(r) {
+      r.ascii(4);
+      const ver = r.u16();
+      if (ver !== 1) throw new Error("Unsupported color book version " + ver);
+      r.u16(); // book id
+      const ustr = () => r.utf16(r.u32());
+      const title = cleanPsString(ustr()), prefix = cleanPsString(ustr()), suffix = cleanPsString(ustr());
+      ustr(); // description
+      const count = r.u16();
+      r.u16(); r.u16(); // page size, page key
+      const space = r.u16();
+      const swatches = [];
+      for (let i = 0; i < count; i++) {
+        const name = cleanPsString(ustr());
+        r.ascii(6); // catalog code
+        let spec;
+        if (space === 0) spec = { rgb: [r.u8(), r.u8(), r.u8()] };
+        else if (space === 2) spec = { rgb: cmykToRgb(1 - r.u8() / 255, 1 - r.u8() / 255, 1 - r.u8() / 255, 1 - r.u8() / 255) };
+        else if (space === 7) spec = { lab: [(r.u8() * 100) / 255, r.u8() - 128, r.u8() - 128] };
+        else throw new Error("Unknown color book color space " + space);
+        if (!name.trim()) continue; // books contain blank placeholder entries
+        swatches.push(Object.assign(spec, { name: (prefix + name + suffix).trim() }));
+      }
+      const spot = r.left() >= 8 ? r.ascii(8) === "spflspot" : space === 7;
+      swatches.forEach((s) => (s.spot = spot));
+      return { title, swatches };
+    }
+
+    /**
+     * Parse an Adobe swatch file (ArrayBuffer or Uint8Array). Detects the format
+     * from its contents. Returns { title, format, swatches: [ink] } where each
+     * ink is a makeInk() object (Lab is kept exactly for Lab swatches).
+     */
+    function parseSwatchFile(buf, filename) {
+      const r = binReader(buf);
+      const magic = r.left() >= 4 ? r.ascii(4) : "";
+      r.pos = 0;
+      let res, format;
+      if (magic === "ASEF") { res = parseASE(r); format = "ase"; }
+      else if (magic === "8BCB") { res = parseACB(r); format = "acb"; }
+      else {
+        const v = r.left() >= 2 ? r.u16() : 0;
+        r.pos = 0;
+        if (v !== 1 && v !== 2) throw new Error("Not a .aco, .ase or .acb swatch file");
+        res = parseACO(r); format = "aco";
+      }
+      const base = String(filename || "").replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+      const swatches = res.swatches.map((s) => {
+        const ink = makeInk(s);
+        if (s.group) ink.group = s.group;
+        if (s.spot) ink.spot = true;
+        return ink;
+      });
+      return { title: res.title || base || format.toUpperCase() + " swatches", format, swatches };
+    }
+
+    /**
+     * Turn a Photoshop color descriptor (batchPlay result, e.g. from the color
+     * picker or the foreground color) into an ink spec. Book colors (Pantone etc.)
+     * carry only a name and book; their color values come from elsewhere.
+     */
+    function inkFromDescriptor(d) {
+      if (!d || typeof d !== "object") return null;
+      const num = (v) => (v && typeof v === "object" && "_value" in v ? v._value : v);
+      const t = d._obj || "";
+      if (t === "bookColor") return { name: d.name ? cleanPsString(d.name) : undefined, book: d.book ? cleanPsString(d.book) : undefined };
+      if ("luminance" in d) return { lab: [num(d.luminance), num(d.a), num(d.b)] };
+      if ("cyan" in d) return { rgb: cmykToRgb(num(d.cyan) / 100, num(d.magenta) / 100, num(d.yellowColor) / 100, num(d.black) / 100) };
+      if ("hue" in d && "brightness" in d) return { rgb: hsbToRgb(num(d.hue), num(d.saturation) / 100, num(d.brightness) / 100) };
+      if ("gray" in d) { const g = 255 * (1 - num(d.gray) / 100); return { rgb: [g, g, g] }; }
+      if ("red" in d) {
+        const float = t === "RGBFloatColor" || (num(d.red) <= 1 && num(d.grain) <= 1 && num(d.blue) <= 1 && t !== "RGBColor");
+        const k = float ? 255 : 1;
+        return { rgb: [num(d.red) * k, num(d.grain) * k, num(d.blue) * k] };
+      }
+      return null;
+    }
+
+    // ------------------------------------------------------------------
     // Print (ink mixing) models: coverage vector -> linear RGB reflectance
     // ------------------------------------------------------------------
 
@@ -1352,7 +1516,7 @@
       // color
       srgbToLinF, linToSrgb8, linToLab, labToLin, linToOklab, oklabToLin, de76, de2000, hexToRgb, rgbToHex,
       // inks & models
-      makeInk, nameColor, GENERIC_LIBRARY, MODELS, buildModel,
+      makeInk, nameColor, GENERIC_LIBRARY, MODELS, buildModel, parseSwatchFile, inkFromDescriptor,
       // solvers
       createUnmixer, createLayerSolver, projectSimplex, buildLUT, lutLookup,
       // pipeline

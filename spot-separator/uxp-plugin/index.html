@@ -39,14 +39,39 @@
       <input type="number" id="palTight" value="0" min="0" max="1" step="0.1" class="num" />
     </div>
     <div class="row">
-      <label class="chk"><input type="checkbox" id="snap" /> Snap to generic ink library</label>
+      <span class="lbl">Snap to</span>
+      <select id="snapTo">
+        <option value="none">Nothing (exact colors)</option>
+        <option value="swatches">Loaded swatches</option>
+        <option value="generic">Generic ink library</option>
+      </select>
     </div>
     <div class="row">
       <button id="suggest">Suggest palette</button>
-      <button id="addInk">+ Ink</button>
+      <button id="snapNow" title="Replace each ink with the nearest unused swatch">Snap now</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Add ink</span>
+      <button id="pickInk" title="Photoshop Color Picker, including Color Libraries">Color Picker…</button>
+      <button id="fgInk" title="Click a swatch in the Swatches panel first; it becomes the foreground color">Foreground</button>
     </div>
     <div id="palInfo" class="hint"></div>
     <div id="palette"></div>
+    <div class="hint">Click an ink's swatch to change it with the Color Picker.</div>
+  </div>
+
+  <div class="sec">
+    <div class="h">Swatch library</div>
+    <div class="row">
+      <button id="loadSwatches">Load swatches…</button>
+      <button id="clearSwatches">Clear</button>
+    </div>
+    <div id="libInfo" class="hint">Load .aco or .ase files exported from the Swatches panel, or .acb color books.</div>
+    <div class="row" id="libFilterRow">
+      <input type="text" id="libFilter" placeholder="Filter by name…" class="filter" />
+    </div>
+    <div id="libGrid"></div>
+    <div id="libHover" class="hint"></div>
   </div>
 
   <div class="sec">

@@ -8,7 +8,9 @@
     "app": "PS",
     "minVersion": "25.0.0"
   },
-  "requiredPermissions": {},
+  "requiredPermissions": {
+    "localFileSystem": "request"
+  },
   "entrypoints": [
     {
       "type": "panel",

@@ -52,3 +52,6 @@ table { border-collapse: collapse; margin: 12px 0; }
 td, th { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 th { color: var(--muted); font-weight: normal; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
+#libGrid { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 6px; max-height: 240px; overflow-y: auto; }
+.tile { width: 18px; height: 18px; border: 1px solid #0006; border-radius: 2px; cursor: pointer; }
+.tile:hover { outline: 2px solid var(--accent); }

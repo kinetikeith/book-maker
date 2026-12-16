@@ -148,6 +148,79 @@ async function main() {
     check("transparent pixel gets no ink", r4.channels.every((c) => c[0] === 0));
   }
 
+  console.log("Swatch files");
+  const fx = (f) => fs.readFileSync(path.join(__dirname, "fixtures", f));
+  {
+    const r = S.parseSwatchFile(fx("ase-utils-test.ase"), "ase-utils-test.ase");
+    const exp = JSON.parse(fx("ase-utils-test.json")).colors;
+    check("ASE (real file): format and count", r.format === "ase" && r.swatches.length === exp.length, `${r.swatches.length} swatches`);
+    let worst = 0;
+    exp.forEach((e, i) => {
+      const s = r.swatches[i];
+      let rgb;
+      if (e.model === "RGB") rgb = e.color.map((v) => v * 255);
+      else if (e.model === "Gray") rgb = [e.color[0] * 255, e.color[0] * 255, e.color[0] * 255];
+      else { const [c, m, y, k] = e.color; rgb = [255 * (1 - c) * (1 - k), 255 * (1 - m) * (1 - k), 255 * (1 - y) * (1 - k)]; }
+      if (s.name !== e.name) worst = Infinity;
+      worst = Math.max(worst, ...rgb.map((v, ch) => Math.abs(v - s.rgb[ch])));
+    });
+    check("ASE (real file): names and colors match", worst <= 1, `max channel diff ${worst}`);
+    check("ASE gray: White is white", r.swatches.find((s) => s.name === "White").hex === "#ffffff");
+  }
+  {
+    const r = S.parseSwatchFile(fx("test-lab.acb"), "test-lab.acb");
+    const names = r.swatches.map((s) => s.name);
+    check("ACB Lab book: title, prefix/suffix, blank entry skipped", r.format === "acb" && r.title === "Test Spot Book" &&
+      names.join("|") === "TEST 185 C|TEST Process Blue C|TEST Yellow C", `${r.title}: ${names.join(", ")}`);
+    const s = r.swatches[0];
+    check("ACB Lab values (L quantized to 1/255 of 100)", near(s.lab[0], 51, 0.5) && s.lab[1] === 72 && s.lab[2] === 40 && s.spot, s.lab.map((v) => v.toFixed(1)).join(","));
+    const c = S.parseSwatchFile(fx("test-cmyk.acb"));
+    check("ACB CMYK book", c.swatches.length === 2 && c.swatches[0].hex === "#00ffff" && ["#7f7f7f", "#808080"].includes(c.swatches[1].hex) && !c.swatches[0].spot,
+      c.swatches.map((x) => x.name + " " + x.hex).join(", "));
+  }
+  {
+    // .aco built per Adobe's spec: version 1 section followed by version 2 (with names)
+    const entries = [
+      [0, [65535, 0, 0, 0], "Red"],
+      [7, [5000, 2000, (-3000 + 65536) % 65536, 0], "Lab 50/20/-30"],
+      [2, [0, 65535, 65535, 65535], "Cyan"], // CMYK, 0 = 100%
+      [1, [Math.round((120 / 360) * 65535), 65535, 65535, 0], "HSB green"],
+      [8, [10000, 0, 0, 0], "Black"],
+    ];
+    const parts = [];
+    const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16BE(v); return b; };
+    for (const ver of [1, 2]) {
+      parts.push(u16(ver), u16(entries.length));
+      for (const [space, vals, name] of entries) {
+        parts.push(u16(space), ...vals.map(u16));
+        if (ver === 2) {
+          const len = Buffer.alloc(4); len.writeUInt32BE(name.length + 1);
+          const str = Buffer.from(name + "\0", "utf16le").swap16();
+          parts.push(len, str);
+        }
+      }
+    }
+    const r = S.parseSwatchFile(Buffer.concat(parts), "mine.aco");
+    const by = Object.fromEntries(r.swatches.map((s) => [s.name, s]));
+    check("ACO: v2 names read", r.format === "aco" && r.title === "mine" && Object.keys(by).length === 5, Object.keys(by).join(", "));
+    check("ACO: RGB, CMYK, HSB, gray", by.Red.hex === "#ff0000" && by.Cyan.hex === "#00ffff" && by["HSB green"].hex === "#00ff00" && by.Black.hex === "#000000",
+      [by.Red.hex, by.Cyan.hex, by["HSB green"].hex, by.Black.hex].join(" "));
+    check("ACO: Lab kept exactly", by["Lab 50/20/-30"].lab.join(",") === "50,20,-30");
+    let bad = false;
+    try { S.parseSwatchFile(Buffer.from("hello world")); } catch (e) { bad = true; }
+    check("Unknown file rejected", bad);
+  }
+  {
+    const d = S.inkFromDescriptor;
+    check("descriptor: RGBColor", S.makeInk(d({ _obj: "RGBColor", red: 255, grain: 0, blue: 0 })).hex === "#ff0000");
+    check("descriptor: RGBFloatColor", S.makeInk(d({ _obj: "RGBFloatColor", red: 0, grain: 1, blue: 0 })).hex === "#00ff00");
+    check("descriptor: labColor exact", d({ _obj: "labColor", luminance: 40, a: 10, b: -20 }).lab.join(",") === "40,10,-20");
+    check("descriptor: CMYK", S.makeInk(d({ _obj: "CMYKColorClass", cyan: 0, magenta: 100, yellowColor: 0, black: 0 })).hex === "#ff00ff");
+    check("descriptor: HSB with units", S.makeInk(d({ _obj: "HSBColorClass", hue: { _unit: "angleUnit", _value: 240 }, saturation: 100, brightness: 100 })).hex === "#0000ff");
+    const book = d({ _obj: "bookColor", book: "PANTONE+ Solid Coated", name: "PANTONE 185 C", bookID: 3060 });
+    check("descriptor: bookColor gives name only", book.name === "PANTONE 185 C" && !book.lab && !book.rgb);
+  }
+
   // the plugin must ship an identical copy of the core
   const pluginCore = path.join(__dirname, "..", "uxp-plugin", "spotsep.js");
   if (fs.existsSync(pluginCore)) {

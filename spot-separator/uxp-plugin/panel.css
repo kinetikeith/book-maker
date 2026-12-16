@@ -27,3 +27,7 @@ button.primary { font-weight: bold; }
 #barFill { height: 4px; width: 0; background: #3d8bfd; }
 .cov { display: flex; flex-direction: row; align-items: center; margin: 2px 0; }
 .cov .bar { height: 6px; background: #3d8bfd; margin-left: 6px; }
+.ink .swatch { cursor: pointer; }
+input.filter { flex-grow: 1; }
+#libGrid { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 4px; }
+.tile { width: 18px; height: 18px; margin: 0 2px 2px 0; border: 1px solid #0006; cursor: pointer; }

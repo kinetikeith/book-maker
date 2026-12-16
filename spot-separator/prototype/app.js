@@ -4,7 +4,13 @@
   const S = window.SpotSep;
   const $ = (id) => document.getElementById(id);
 
-  const state = { img: null, palette: [], result: null, busy: false };
+  const state = { img: null, palette: [], result: null, busy: false, library: null };
+  const LIBRARY_KEY = "spotsep.library.v1";
+  /** Palette entry from an ink spec; keeps the exact Lab of swatch colors. */
+  function entry(ink, share) {
+    const k = S.makeInk(ink);
+    return { name: k.name, hex: k.hex, lab: k.lab, share: share == null ? k.share : share };
+  }
 
   // ---------- populate selects ----------
   function fill(sel, entries, value) {
@@ -108,7 +114,7 @@
       row.innerHTML = `<input type="color" value="${ink.hex}"><input type="text" value="${escapeHtml(ink.name)}">` +
         `<span class="share">${ink.share != null ? (ink.share * 100).toFixed(1) + "%" : ""}</span><button class="del" title="Remove">×</button>`;
       const [color, name, , del] = row.children;
-      color.addEventListener("input", () => { ink.hex = color.value; ink.share = null; });
+      color.addEventListener("input", () => { ink.hex = color.value; delete ink.lab; ink.share = null; });
       name.addEventListener("input", () => (ink.name = name.value));
       del.addEventListener("click", () => { state.palette.splice(i, 1); renderPalette(); });
       box.appendChild(row);
@@ -122,7 +128,7 @@
     const t0 = performance.now();
     try {
       const r = S.selectPalette(state.img, paletteOptions());
-      state.palette = r.inks.map((k) => ({ name: k.name, hex: k.hex, share: k.share }));
+      state.palette = r.inks.map((k) => entry(k));
       renderPalette();
       $("palInfo").textContent = `${r.info} · ${Math.round(performance.now() - t0)} ms`;
     } catch (e) { status("Palette error: " + e.message); }
@@ -132,12 +138,94 @@
       method: $("palMethod").value, count: +$("palCount").value, space: $("palSpace").value,
       substrate: $("substrate").value, reserveSubstrate: $("reserve").checked,
       bandwidth: +$("palBandwidth").value, tightness: +$("palTight").value,
-      snap: $("snap").checked, library: parseLibrary(),
+      snap: !!snapLibrary(), library: snapLibrary() || [],
     };
   }
+  function snapLibrary() {
+    const mode = $("snapTo").value;
+    if (mode === "text") return parseLibrary();
+    if (mode === "swatches") {
+      if (!state.library) throw new Error("Load a swatch file first, or choose another Snap to option.");
+      return state.library.swatches;
+    }
+    return null;
+  }
+  $("snapNow").addEventListener("click", () => {
+    try {
+      const lib = snapLibrary();
+      if (!lib) return status("Choose what to snap to first.");
+      if (!state.palette.length) return status("The palette is empty.");
+      const snapped = S.snapToLibrary(state.palette.map((e) => S.makeInk(e)), lib.map((x) => S.makeInk(x)));
+      state.palette = snapped.map((k, i) => entry(k, state.palette[i].share));
+      renderPalette();
+      status("Snapped each ink to the nearest unused swatch.");
+    } catch (e) { status(e.message); }
+  });
+
+
+  /** Add a palette entry unless the same swatch is already there. */
+  function addEntry(e) {
+    const dup = state.palette.find((p) => p.name === e.name && S.makeInk(p).hex === e.hex);
+    if (dup) { status(e.name + " is already in the palette."); return false; }
+    state.palette.push(e);
+    renderPalette();
+    status("Added " + e.name + ".");
+    return true;
+  }
+
+  // ---------- swatch library (.aco / .ase / .acb) ----------
+  function setLibrary(lib, persist) {
+    state.library = lib;
+    if (persist) {
+      try {
+        if (lib) localStorage.setItem(LIBRARY_KEY, JSON.stringify({ title: lib.title, swatches: lib.swatches.map((x) => ({ n: x.name, l: x.lab.map((v) => +v.toFixed(3)) })) }));
+        else localStorage.removeItem(LIBRARY_KEY);
+      } catch (e) { console.warn(e); }
+    }
+    renderLibrary();
+  }
+  const MAX_TILES = 400;
+  function renderLibrary() {
+    const lib = state.library, grid = $("libGrid");
+    grid.innerHTML = "";
+    $("libFilter").hidden = !lib;
+    if (!lib) { $("libInfo").textContent = "Load .aco or .ase files exported from Photoshop's Swatches panel, or .acb color books."; return; }
+    const q = $("libFilter").value.trim().toLowerCase();
+    const hits = q ? lib.swatches.filter((x) => x.name.toLowerCase().includes(q)) : lib.swatches;
+    $("libInfo").textContent = `${lib.title}: ${lib.swatches.length} swatches` +
+      (hits.length > MAX_TILES ? `, showing ${MAX_TILES} of ${hits.length}` : q ? `, ${hits.length} match` : "") + ". Click to add.";
+    for (const x of hits.slice(0, MAX_TILES)) {
+      const t = document.createElement("div");
+      t.className = "tile"; t.style.background = x.hex; t.title = x.name;
+      t.addEventListener("mouseenter", () => ($("libHover").textContent = `${x.name} · L ${x.lab[0].toFixed(1)} a ${x.lab[1].toFixed(1)} b ${x.lab[2].toFixed(1)}`));
+      t.addEventListener("click", () => addEntry(entry({ name: x.name, lab: x.lab })));
+      grid.appendChild(t);
+    }
+  }
+  $("libFilter").addEventListener("input", renderLibrary);
+  $("loadSwatches").addEventListener("change", async (e) => {
+    const titles = [], swatches = [];
+    try {
+      for (const f of e.target.files) {
+        const lib = S.parseSwatchFile(await f.arrayBuffer(), f.name);
+        titles.push(lib.title); swatches.push(...lib.swatches);
+      }
+      if (swatches.length) {
+        setLibrary({ title: titles.join(" + "), swatches }, true);
+        if ($("snapTo").value === "none") $("snapTo").value = "swatches";
+      }
+    } catch (err) { status("Could not read swatches: " + err.message); }
+    e.target.value = "";
+  });
+  $("clearSwatches").addEventListener("click", () => setLibrary(null, true));
+  try {
+    const j = JSON.parse(localStorage.getItem(LIBRARY_KEY) || "null");
+    if (j && j.swatches) { setLibrary({ title: j.title, swatches: j.swatches.map((x) => S.makeInk({ name: x.n, lab: x.l })) }, false); $("snapTo").value = "swatches"; }
+    else renderLibrary();
+  } catch (e) { renderLibrary(); }
   $("addInk").addEventListener("click", () => { state.palette.push({ name: "Ink " + (state.palette.length + 1), hex: "#808080" }); renderPalette(); });
   $("savePal").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify({ substrate: $("substrate").value, inks: state.palette.map(({ name, hex }) => ({ name, hex })) }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ substrate: $("substrate").value, inks: state.palette.map(({ name, hex, lab }) => (lab ? { name, lab } : { name, hex })) }, null, 2)], { type: "application/json" });
     download(blob, "palette.json");
   });
   $("loadPal").addEventListener("change", async (e) => {
@@ -145,7 +233,7 @@
     if (!f) return;
     try {
       const j = JSON.parse(await f.text());
-      state.palette = (j.inks || j).map((k) => ({ name: k.name, hex: S.makeInk(k).hex }));
+      state.palette = (j.inks || j).map((k) => entry(k));
       if (j.substrate) $("substrate").value = S.makeInk(j.substrate).hex;
       renderPalette();
     } catch (err) { status("Bad palette file: " + err.message); }
